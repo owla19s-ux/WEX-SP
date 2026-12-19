@@ -1,0 +1,20 @@
+name: Rust parity
+on:
+  push:
+    branches: ['prototype/rust-parity']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch public source
+        run: |
+          git init .
+          git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Check Rust fixture
+        run: |
+          rustc --version
+          cargo test --offline --manifest-path wex-server/Cargo.toml
