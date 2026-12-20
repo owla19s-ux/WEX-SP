@@ -41,7 +41,7 @@ fn parse<T: std::str::FromStr>(field: Option<&str>) -> io::Result<T> {
     field.and_then(|s| s.parse().ok()).ok_or_else(bad_record)
 }
 
-fn validate_id(id: &str) -> io::Result<()> {
+pub(crate) fn validate_id(id: &str) -> io::Result<()> {
     if !id.is_empty()
         && id.len() <= 64
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -55,6 +55,14 @@ fn validate_id(id: &str) -> io::Result<()> {
 impl Store {
     /// The directory must already exist, be under the operator's control, and be on a local filesystem.
     pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open_lock(root, true)
+    }
+
+    pub(crate) fn open_existing(root: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open_lock(root, false)
+    }
+
+    fn open_lock(root: impl AsRef<Path>, create: bool) -> io::Result<Self> {
         if !cfg!(target_os = "linux") {
             return Err(error(io::ErrorKind::Unsupported, "this task-store prototype supports Linux only"));
         }
@@ -66,10 +74,10 @@ impl Store {
         match fs::symlink_metadata(&lock_path) {
             Ok(m) if m.is_file() => (),
             Ok(_) => return Err(error(io::ErrorKind::InvalidInput, "task lock is not a regular file")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
-        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
+        let lock = OpenOptions::new().read(true).write(true).create(create).truncate(false).open(lock_path)?;
         lock.try_lock().map_err(|e| io::Error::other(format!("cannot take exclusive task-store lock: {e}")))?;
         Ok(Self { root, _lock: lock })
     }

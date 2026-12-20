@@ -4,8 +4,9 @@ use std::io;
 use std::path::Path;
 
 use wex_sp_parity::tasks::{Status, Store, Task};
+use wex_sp_parity::vault::{archive_completed, Vault};
 
-const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT]";
+const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import";
 
 fn print_task(task: Task) {
     let status = match &task.status {
@@ -25,6 +26,20 @@ fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     match args.as_slice() {
+        [vault, op, runtime, project, id] if op == "archive" => {
+            let record = archive_completed(runtime, vault, project, id)?;
+            println!("archived id={}", record.id());
+            return Ok(());
+        }
+        [vault, op, id] if op == "inspect" || op == "export" => {
+            println!("{}", Vault::open(vault)?.inspect(id)?.json()?);
+            return Ok(());
+        }
+        [vault, op] if op == "import" => {
+            let record = Vault::open(vault)?.import(io::stdin().lock())?;
+            println!("archived id={}", record.id());
+            return Ok(());
+        }
         [dir, op] if op == "serve" => return http::serve(Path::new(dir), 17870),
         [dir, op, port] if op == "serve" => return http::serve(
             Path::new(dir), port.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be a u16"))?,

@@ -32,3 +32,18 @@ HTTP 仅绑定 127.0.0.1，不支持自定义监听地址、网页跨域访问�
 启动同一服务后，在这台 Linux 机器的浏览器地址栏打开 `http://127.0.0.1:17870/demo`。输入编号和种子，点「提交」，刷新后页面按地址中的编号向服务端重新读取同一任务。执行仍须点「执行」；完成后可以刷新查看同一份结果。页面数据来自本机存储，不是模拟回执。
 
 试页只使用独立的 `/demo/v1/` 同源入口。原 `/v1/` 仍拒绝浏览器请求，不新增 CORS 或远程访问。试页也不是权限管理或正式站点，不用于真实实验或个人数据。
+
+
+## 手动归档合成任务（仅 Linux）
+
+停止持有运行目录的服务进程后，在两个已有且彼此独立的本机目录间操作。归档不会重新运行任务、修改任务记录、自动同步，也不能当成检查点。下面以已完成的任务 `sample` 为例：
+
+```sh
+mkdir -m 700 -p ./wex-demo-vault ./wex-demo-restored
+cargo run --locked --manifest-path wex-server/Cargo.toml -- ./wex-demo-vault archive ./wex-demo-store lab sample
+cargo run --locked --manifest-path wex-server/Cargo.toml -- ./wex-demo-vault export 3-lab-sample > sample-report.json
+cargo run --locked --manifest-path wex-server/Cargo.toml -- ./wex-demo-restored import < sample-report.json
+cargo run --locked --manifest-path wex-server/Cargo.toml -- ./wex-demo-restored inspect 3-lab-sample
+```
+
+文件本身带格式与平台/引擎版本、明确的项目、任务 ID、运行时用的合成三格配置和结果。结果用十进制文本保存，避免导入导出时浮点舍入。重复保存同一内容返回同一 ID，内容冲突、无法写入、格式损坏或不支持的版本都不报成功。导入校验格式和字段一致性，不认证报告来源、不验证所有篡改，也不提供回放、续跑、跨设备同步或把同一笔档案挂到不同项目视图。
