@@ -16,22 +16,29 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use wex_sp_parity::tasks::{Status, Store, Task};
+use wex_sp_parity::vault::{disjoint_dirs, Vault};
 
 #[derive(Clone)]
 struct Api {
     host: String,
     store: Arc<Mutex<Store>>,
+    vault: Option<Arc<Mutex<Vault>>>,
 }
 
-pub fn serve(dir: &Path, port: u16) -> io::Result<()> {
-    let store = Store::open(dir)?;
+pub fn serve(dir: &Path, port: u16, vault_dir: Option<&Path>) -> io::Result<()> {
+    let (store, vault) = if let Some(path) = vault_dir {
+        let (dir, path) = disjoint_dirs(dir, path)?;
+        (Store::open(dir)?, Some(Arc::new(Mutex::new(Vault::open(path)?))))
+    } else {
+        (Store::open(dir)?, None)
+    };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async move {
         // No bind address supplied by the caller, even for port 0.
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await?;
         let host = listener.local_addr()?.to_string();
-        let api = Api { host: host.clone(), store: Arc::new(Mutex::new(store)) };
-        let app = Router::new()
+        let api = Api { host: host.clone(), store: Arc::new(Mutex::new(store)), vault };
+        let mut app = Router::new()
             .route("/v1/tasks/{id}", get(status).put(submit))
             .route("/v1/tasks/{id}/run", post(execute))
             .route("/v1/tasks/{id}/result", get(result))
@@ -39,8 +46,11 @@ pub fn serve(dir: &Path, port: u16) -> io::Result<()> {
             .route("/demo/app.js", get(demo_script))
             .route("/demo/v1/tasks/{id}", get(status).put(submit))
             .route("/demo/v1/tasks/{id}/run", post(execute))
-            .route("/demo/v1/tasks/{id}/result", get(result))
-            .layer(DefaultBodyLimit::max(128))
+            .route("/demo/v1/tasks/{id}/result", get(result));
+        if api.vault.is_some() {
+            app = app.route("/demo/v1/tasks/{id}/archive", post(archive));
+        }
+        let app = app.layer(DefaultBodyLimit::max(128))
             .layer(middleware::from_fn_with_state(api.clone(), local_only))
             .with_state(api);
         println!("listening http://{host}");
@@ -98,8 +108,13 @@ async fn local_only(State(api): State<Api>, req: Request, next: Next) -> Respons
     response
 }
 
-async fn demo_page() -> Html<&'static str> {
-    Html(include_str!("demo.html"))
+async fn demo_page(State(api): State<Api>) -> Html<String> {
+    let template = include_str!("demo.html");
+    Html(if api.vault.is_some() {
+        template.replace("data-archive-enabled=\"false\"", "data-archive-enabled=\"true\"")
+    } else {
+        template.to_owned()
+    })
 }
 
 async fn demo_script() -> ([(axum::http::HeaderName, &'static str); 1], &'static str) {
@@ -111,9 +126,9 @@ fn valid_id(id: &str) -> bool {
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-async fn with_store(
-    api: Api, id: String, op: impl FnOnce(&mut Store, &str) -> io::Result<Task> + Send + 'static,
-) -> Result<Task, Reply> {
+async fn with_store<T: Send + 'static>(
+    api: Api, id: String, op: impl FnOnce(&mut Store, &str) -> io::Result<T> + Send + 'static,
+) -> Result<T, Reply> {
     if !valid_id(&id) {
         return Err(fault(StatusCode::BAD_REQUEST, "invalid_task_id"));
     }
@@ -127,6 +142,7 @@ async fn with_store(
             io::ErrorKind::NotFound => fault(StatusCode::NOT_FOUND, "unknown_task"),
             io::ErrorKind::AlreadyExists => fault(StatusCode::CONFLICT, "task_conflict"),
             io::ErrorKind::InvalidInput => fault(StatusCode::CONFLICT, "task_not_pending"),
+            io::ErrorKind::WouldBlock => fault(StatusCode::SERVICE_UNAVAILABLE, "store_busy"),
             // Do not leak paths or misrepresent a post-rename sync error as success.
             _ => fault(StatusCode::INTERNAL_SERVER_ERROR, "storage_error_check_task_status"),
         })
@@ -183,4 +199,28 @@ async fn execute(
         return Err(fault(StatusCode::BAD_REQUEST, "run_must_have_empty_body"));
     }
     with_store(api, id, |s, id| s.execute(id)).await.map(|task| task_reply(task, false))
+}
+
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveRequest {
+    project: String,
+}
+
+async fn archive(
+    State(api): State<Api>, RoutePath(id): RoutePath<String>, Json(body): Json<ArchiveRequest>,
+) -> Result<Reply, Reply> {
+    if !valid_id(&body.project) {
+        return Err(fault(StatusCode::BAD_REQUEST, "invalid_project"));
+    }
+    let vault = api.vault.clone().ok_or_else(|| fault(StatusCode::NOT_FOUND, "vault_not_enabled"))?;
+    let record = with_store(api, id, move |runtime, id| {
+        let mut vault = vault.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => io::Error::from(io::ErrorKind::WouldBlock),
+            TryLockError::Poisoned(_) => io::Error::other("vault lock poisoned"),
+        })?;
+        vault.archive_from(runtime, &body.project, id)
+    }).await?;
+    Ok((StatusCode::OK, Json(json!({ "archive_id": record.id() }))))
 }

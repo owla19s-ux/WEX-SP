@@ -3,7 +3,18 @@ const task = document.querySelector("#task");
 const seed = document.querySelector("#seed");
 const message = document.querySelector("#message");
 const result = document.querySelector("#result");
-const buttons = [...document.querySelectorAll("button")];
+const buttons = ["submit", "lookup", "run"].map(key => document.getElementById(key));
+const archivePanel = document.querySelector("#archive-panel");
+const archiveButton = document.querySelector("#archive");
+const archiveStatus = document.querySelector("#archive-status");
+archivePanel.hidden = archivePanel.dataset.archiveEnabled !== "true";
+let busy = false;
+
+function setBusy(value) {
+    busy = value;
+    for (const button of buttons) button.disabled = value;
+    archiveButton.disabled = value || message.dataset.taskStatus !== "completed";
+}
 const statuses = { pending: "待执行", interrupted: "已中断", completed: "已完成" };
 const validId = id => /^[a-z0-9_-]{1,64}$/.test(id);
 
@@ -23,7 +34,7 @@ async function api(path, method = "GET", body) {
 }
 
 async function operate(kind) {
-    if (buttons.some(button => button.disabled)) return;
+    if (busy) return;
     const id = task.value.trim();
     if (!validId(id)) {
         message.textContent = "任务编号只能使用小写字母、数字、短横线和下划线。";
@@ -35,7 +46,9 @@ async function operate(kind) {
         return;
     }
     const path = "/demo/v1/tasks/" + encodeURIComponent(id);
-    for (const button of buttons) button.disabled = true;
+    setBusy(true);
+    archiveStatus.textContent = "";
+    delete archiveStatus.dataset.archiveId;
     result.textContent = "";
     delete message.dataset.taskId;
     delete message.dataset.taskStatus;
@@ -58,10 +71,34 @@ async function operate(kind) {
     } catch (error) {
         message.textContent = error.message;
     } finally {
-        for (const button of buttons) button.disabled = false;
+        setBusy(false);
     }
 }
 
+async function archiveSelected() {
+    if (busy || archivePanel.hidden || message.dataset.taskStatus !== "completed") return;
+    const id = message.dataset.taskId;
+    const project = document.querySelector("#project").value.trim();
+    delete archiveStatus.dataset.archiveId;
+    if (!validId(id) || !validId(project)) {
+        archiveStatus.textContent = "项目编号只能使用小写字母、数字、短横线和下划线。";
+        return;
+    }
+    setBusy(true);
+    archiveStatus.textContent = "正在手动归档…";
+    try {
+        const receipt = await api("/demo/v1/tasks/" + encodeURIComponent(id) + "/archive", "POST",
+            JSON.stringify({ project }));
+        archiveStatus.textContent = "已归档：" + receipt.archive_id;
+        archiveStatus.dataset.archiveId = receipt.archive_id;
+    } catch (error) {
+        archiveStatus.textContent = "归档失败；原运行仍已完成。可以按同一项目重试。" + error.message;
+    } finally {
+        setBusy(false);
+    }
+}
+
+archiveButton.addEventListener("click", archiveSelected);
 document.querySelector("#submit").addEventListener("click", () => operate("submit"));
 document.querySelector("#lookup").addEventListener("click", () => operate("lookup"));
 document.querySelector("#run").addEventListener("click", () => operate("run"));

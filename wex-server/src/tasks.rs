@@ -82,6 +82,8 @@ impl Store {
         Ok(Self { root, _lock: lock })
     }
 
+    pub(crate) fn directory(&self) -> &Path { &self.root }
+
     fn path(&self, id: &str) -> io::Result<PathBuf> {
         validate_id(id)?;
         Ok(self.root.join(format!("task-{id}.txt")))

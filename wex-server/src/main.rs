@@ -6,7 +6,7 @@ use std::path::Path;
 use wex_sp_parity::tasks::{Status, Store, Task};
 use wex_sp_parity::vault::{archive_completed, Vault};
 
-const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import";
+const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT [VAULT_DIR]]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import";
 
 fn print_task(task: Task) {
     let status = match &task.status {
@@ -40,9 +40,12 @@ fn run() -> io::Result<()> {
             println!("archived id={}", record.id());
             return Ok(());
         }
-        [dir, op] if op == "serve" => return http::serve(Path::new(dir), 17870),
+        [dir, op] if op == "serve" => return http::serve(Path::new(dir), 17870, None),
         [dir, op, port] if op == "serve" => return http::serve(
-            Path::new(dir), port.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be a u16"))?,
+            Path::new(dir), port.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be a u16"))?, None,
+        ),
+        [dir, op, port, vault] if op == "serve" => return http::serve(
+            Path::new(dir), port.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be a u16"))?, Some(Path::new(vault)),
         ),
         _ => (),
     }

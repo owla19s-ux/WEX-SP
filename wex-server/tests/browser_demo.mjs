@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -31,8 +31,10 @@ function start(program, args, options) {
 try {
     const store = join(root, "store");
     const profile = join(root, "browser");
+    const vault = join(root, "vault");
+    await mkdir(vault, { mode: 0o700 });
     await mkdir(store, { mode: 0o700 });
-    const service = start(binary, [store, "serve", "0"], { stdio: ["ignore", "pipe", "inherit"] });
+    const service = start(binary, [store, "serve", "0", vault], { stdio: ["ignore", "pipe", "inherit"] });
     let listen;
     createInterface({ input: service.stdout }).on("line", line => {
         listen ||= /^listening (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
@@ -108,6 +110,57 @@ try {
     await status("completed", "&& !window.__previousDocument && performance.getEntriesByType('navigation')[0]?.type === 'reload'");
     assert.deepEqual(await evalPage('JSON.parse(document.querySelector("#result").textContent)'), previous);
     console.log("Browser reloaded completed browser-case and retrieved the same round-6 result");
+
+    assert.equal(await evalPage('document.querySelector("#archive-panel").hidden'), false);
+    assert.equal(await evalPage('document.querySelector("#archive").disabled'), false);
+    assert.deepEqual((await readdir(vault)).sort(), [".vault.lock"]); // finished is not auto-archived
+    const runtimeFile = join(store, "task-browser-case.txt");
+    const runtimeBefore = await readFile(runtimeFile, "utf8");
+    const blocker = join(vault, ".archive-write.tmp");
+    await mkdir(blocker);
+    await evalPage('document.querySelector("#project").value = "proof"; document.querySelector("#archive").click()');
+    await retry(() => evalPage('document.querySelector("#archive-status").textContent.startsWith("归档失败")'), "archive failure");
+    assert.equal(await evalPage('document.querySelector("#message").dataset.taskStatus'), "completed");
+    assert.deepEqual(await evalPage('JSON.parse(document.querySelector("#result").textContent)'), previous);
+    assert.equal(await evalPage('document.querySelector("#archive-status").dataset.archiveId ?? null'), null);
+    assert.equal(await readFile(runtimeFile, "utf8"), runtimeBefore);
+    console.log("Browser archive failure left the completed run and result unchanged");
+
+    await rm(blocker, { recursive: true });
+    await evalPage('document.querySelector("#archive").click()');
+    const archiveSeen = () => evalPage('document.querySelector("#archive-status").dataset.archiveId === "5-proof-browser-case"');
+    await retry(archiveSeen, "successful manual archive");
+    const reportFile = join(vault, "5-proof-browser-case.json");
+    const before = await readFile(reportFile, "utf8");
+    const report = JSON.parse(before);
+    assert.equal(report.project, "proof");
+    assert.equal(report.task_id, "browser-case");
+    assert.equal(report.input.seed, 11);
+    assert.equal(report.result.round, previous.round);
+    assert.equal(report.result.output, String(previous.output));
+    const archiveMtime = (await stat(reportFile, { bigint: true })).mtimeNs;
+    await evalPage('document.querySelector("#archive").click()');
+    await retry(archiveSeen, "duplicate returned same archive ID");
+    assert.equal(await readFile(reportFile, "utf8"), before);
+    assert.equal((await stat(reportFile, { bigint: true })).mtimeNs, archiveMtime);
+    assert.deepEqual((await readdir(vault)).sort(), [".vault.lock", "5-proof-browser-case.json"]);
+    assert.equal(await readFile(runtimeFile, "utf8"), runtimeBefore);
+    console.log("Browser archived on retry; duplicate returned same archive ID and did not rewrite result");
+
+    // The usual startup has no vault route and shows no archive controls.
+    const plain = join(root, "plain-store");
+    await mkdir(plain, { mode: 0o700 });
+    const without = start(binary, [plain, "serve", "0"], { stdio: ["ignore", "pipe", "inherit"] });
+    let plainOrigin;
+    createInterface({ input: without.stdout }).on("line", line => {
+        plainOrigin ||= /^listening (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
+    });
+    const plainBase = await retry(() => plainOrigin, "no-vault server");
+    const check = await cdp("Page.navigate", { url: plainBase + "/demo" });
+    assert.equal(check.errorText ?? "", "");
+    await retry(() => evalPage(`location.origin === "${plainBase}" && document.readyState === "complete" && document.querySelector("#archive-panel")?.hidden === true`), "no-vault archive panel hidden");
+    assert.equal(await evalPage(`(async()=> (await fetch("/demo/v1/tasks/browser-case/archive", { method:"POST", headers: {"X-Wex-Demo":"1", "Content-Type":"application/json"}, body:'{"project":"proof"}' })).status)()`), 404);
+    console.log("Default startup has no archive route or visible archive panel");
 } finally {
     ws?.close();
     for (const child of children.reverse()) {

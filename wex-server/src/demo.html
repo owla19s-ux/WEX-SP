@@ -12,5 +12,11 @@
 <button id="run" type="button">执行</button>
 <p id="message" role="status" aria-live="polite"></p>
 <pre id="result"></pre>
+<section id="archive-panel" data-archive-enabled="false" hidden>
+<h2>手动归档（测试资料库）</h2>
+<label>项目编号 <input id="project" value="lab" maxlength="64" autocomplete="off"></label>
+<button id="archive" type="button" disabled>归档运行结果</button>
+<p id="archive-status" role="status" aria-live="polite"></p>
+</section>
 <script src="/demo/app.js" defer></script>
 </html>

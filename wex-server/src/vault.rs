@@ -216,17 +216,28 @@ impl Vault {
 }
 
 /// Checks directory separation before either lock file could be created.
+pub fn disjoint_dirs(runtime: impl AsRef<Path>, vault: impl AsRef<Path>) -> io::Result<(PathBuf, PathBuf)> {
+    let runtime = fs::canonicalize(runtime)?;
+    let vault = fs::canonicalize(vault)?;
+    if !runtime.is_dir() || !vault.is_dir() || runtime.starts_with(&vault) || vault.starts_with(&runtime) {
+        return Err(fault(io::ErrorKind::InvalidInput, "task and vault directories must be disjoint"));
+    }
+    Ok((runtime, vault))
+}
+
 pub fn archive_completed(
     runtime: impl AsRef<Path>, vault: impl AsRef<Path>, project: &str, task_id: &str,
 ) -> io::Result<Archive> {
+    let (runtime, vault) = disjoint_dirs(runtime, vault)?;
+    let store = Store::open_existing(runtime)?;
+    Vault::open(vault)?.archive_from(&store, project, task_id)
+}
+
+impl Vault {
+pub fn archive_from(&mut self, runtime: &Store, project: &str, task_id: &str) -> io::Result<Archive> {
     let id = key(project, task_id)?;
-    let runtime = fs::canonicalize(runtime)?;
-    let vault = fs::canonicalize(vault)?;
-    if runtime.starts_with(&vault) || vault.starts_with(&runtime) {
-        return Err(fault(io::ErrorKind::InvalidInput, "task and vault directories must be disjoint"));
-    }
-    // Lock the existing runtime just long enough to read the completed record.
-    let task = Store::open_existing(runtime)?.status(task_id)?;
+    disjoint_dirs(runtime.directory(), &self.root)?;
+    let task = runtime.status(task_id)?;
     let Status::Completed(state) = task.status else {
         return Err(fault(io::ErrorKind::InvalidInput, "only completed tasks can be archived"));
     };
@@ -241,5 +252,6 @@ pub fn archive_completed(
             peak: state.peak.to_string(),
         },
     };
-    Vault::open(vault)?.save(record)
+    self.save(record)
+}
 }
