@@ -1,9 +1,11 @@
+mod http;
+
 use std::io;
 use std::path::Path;
 
 use wex_sp_parity::tasks::{Status, Store, Task};
 
-const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID";
+const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT]";
 
 fn print_task(task: Task) {
     let status = match &task.status {
@@ -22,6 +24,13 @@ fn print_task(task: Task) {
 fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
+    match args.as_slice() {
+        [dir, op] if op == "serve" => return http::serve(Path::new(dir), 17870),
+        [dir, op, port] if op == "serve" => return http::serve(
+            Path::new(dir), port.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be a u16"))?,
+        ),
+        _ => (),
+    }
     let task = match args.as_slice() {
         [dir, op, id, seed] if op == "submit" => {
             let seed = seed.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "seed must be a u32"))?;
