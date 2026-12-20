@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-const MAX_CONFIG_BYTES: usize = 256 * 1024;
+pub const MAX_CONFIG_BYTES: usize = 256 * 1024;
 const MAX_NODES: usize = 512;
 const MAX_LINKS: usize = 2_048;
 const MAX_ROUNDS: usize = 1_000;
