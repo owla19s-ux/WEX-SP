@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WEX-SP 三格任务验证</title>
+<h1>WEX-SP 三格任务验证</h1>
+<p>本机合成实验，不连接正式站点。提交不会自动执行。</p>
+<label>任务编号 <input id="task" maxlength="64" autocomplete="off" value="sample"></label>
+<label>种子 <input id="seed" type="number" min="0" max="4294967295" step="1" value="11"></label>
+<button id="submit" type="button">提交</button>
+<button id="lookup" type="button">查找</button>
+<button id="run" type="button">执行</button>
+<p id="message" role="status" aria-live="polite"></p>
+<pre id="result"></pre>
+<script src="/demo/app.js" defer></script>
+</html>

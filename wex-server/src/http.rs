@@ -8,7 +8,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path as RoutePath, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -35,6 +35,11 @@ pub fn serve(dir: &Path, port: u16) -> io::Result<()> {
             .route("/v1/tasks/{id}", get(status).put(submit))
             .route("/v1/tasks/{id}/run", post(execute))
             .route("/v1/tasks/{id}/result", get(result))
+            .route("/demo", get(demo_page))
+            .route("/demo/app.js", get(demo_script))
+            .route("/demo/v1/tasks/{id}", get(status).put(submit))
+            .route("/demo/v1/tasks/{id}/run", post(execute))
+            .route("/demo/v1/tasks/{id}/result", get(result))
             .layer(DefaultBodyLimit::max(128))
             .layer(middleware::from_fn_with_state(api.clone(), local_only))
             .with_state(api);
@@ -58,16 +63,47 @@ async fn local_only(State(api): State<Api>, req: Request, next: Next) -> Respons
     let browser_request = headers.contains_key(header::ORIGIN)
         || headers.contains_key("sec-fetch-mode")
         || headers.contains_key("sec-fetch-site");
-    let rejected = !host_ok || browser_request ||
-        ((req.method() == Method::PUT || req.method() == Method::POST)
-            && headers.get("x-wex-local").and_then(|h| h.to_str().ok()) != Some("1"));
+    let path = req.uri().path();
+    let demo = path == "/demo" || path.starts_with("/demo/");
+    let is_write = req.method() == Method::PUT || req.method() == Method::POST;
+    let marker = |name: &str| headers.get(name).and_then(|h| h.to_str().ok()) == Some("1");
+    let fetch_site = headers.get("sec-fetch-site").and_then(|h| h.to_str().ok());
+    let origin_ok = match headers.get(header::ORIGIN) {
+        None => true,
+        Some(origin) => origin.as_bytes() == format!("http://{}", api.host).as_bytes(),
+    };
+    let demo_ok = if path.starts_with("/demo/v1/") {
+        // Browser API requests must originate from this exact loopback origin.
+        // The marker is not authentication; local native programs are trusted.
+        origin_ok && fetch_site == Some("same-origin") && marker("x-wex-demo")
+    } else {
+        origin_ok && matches!(fetch_site, None | Some("none" | "same-origin"))
+    };
+    let rejected = !host_ok || if demo {
+        !demo_ok
+    } else {
+        browser_request || (is_write && !marker("x-wex-local"))
+    };
     let mut response = if rejected {
         fault(StatusCode::FORBIDDEN, "loopback_client_required").into_response()
     } else {
         next.run(req).await
     };
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let out = response.headers_mut();
+    out.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    out.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    out.insert("content-security-policy", HeaderValue::from_static(
+        "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+    ));
     response
+}
+
+async fn demo_page() -> Html<&'static str> {
+    Html(include_str!("demo.html"))
+}
+
+async fn demo_script() -> ([(axum::http::HeaderName, &'static str); 1], &'static str) {
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("demo.js"))
 }
 
 fn valid_id(id: &str) -> bool {

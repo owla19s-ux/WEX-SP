@@ -19,3 +19,10 @@ jobs:
           rustc --version
           cargo fetch --locked --manifest-path wex-server/Cargo.toml
           cargo test --locked --offline --manifest-path wex-server/Cargo.toml
+      - name: Verify local task page in real headless Chrome
+        run: |
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --version
+          node --version
+          cargo build --locked --offline --manifest-path wex-server/Cargo.toml
+          node wex-server/tests/browser_demo.mjs wex-server/target/debug/wex-sp-parity "$chrome"
