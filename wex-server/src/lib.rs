@@ -1,5 +1,7 @@
 //! Synthetic synchronous three-cell parity exercise. Not the full sandbox engine.
 
+pub mod tasks;
+
 /// State sufficient to restart this fixed, unit-gain A -> B -> C fixture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChainState {
