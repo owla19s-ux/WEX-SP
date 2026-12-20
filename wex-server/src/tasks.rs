@@ -1,6 +1,6 @@
 //! Single-writer local task storage for the synthetic three-cell fixture only.
 
-use crate::ChainState;
+use crate::{task_receipt::{Outcome, Receipt, ResultHandoff}, ChainState};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -9,18 +9,24 @@ const ROUNDS: u32 = 6;
 const FORMAT: &str = "wex-task-v1";
 const MAX_RECORD: u64 = 512;
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Status {
-    Pending,
-    Interrupted,
-    Completed(ChainState),
-}
+/// The store remains a concrete three-cell adapter; its on-disk format is unchanged.
+pub type Status = Outcome<ChainState>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub id: String,
     pub seed: u32,
     pub status: Status,
+}
+
+impl Task {
+    pub fn receipt(&self) -> Receipt<'_> {
+        self.status.receipt(&self.id)
+    }
+
+    pub fn result(&self) -> Option<ResultHandoff<'_, ChainState>> {
+        self.status.result(&self.id)
+    }
 }
 
 pub struct Store {

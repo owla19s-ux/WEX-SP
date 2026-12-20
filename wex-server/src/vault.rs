@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::tasks::{validate_id, Status, Store};
+use crate::tasks::{validate_id, Store};
 
 const SCHEMA: &str = "wex-archive/1";
 const ENGINE: &str = "three-cell-chain/1";
@@ -238,12 +238,13 @@ pub fn archive_from(&mut self, runtime: &Store, project: &str, task_id: &str) ->
     let id = key(project, task_id)?;
     disjoint_dirs(runtime.directory(), &self.root)?;
     let task = runtime.status(task_id)?;
-    let Status::Completed(state) = task.status else {
+    let Some(result) = task.result() else {
         return Err(fault(io::ErrorKind::InvalidInput, "only completed tasks can be archived"));
     };
+    let state = result.value;
     let record = Archive {
         schema: SCHEMA.into(), archive_id: id, project: project.to_owned(),
-        task_id: task.id, platform: "wex-sp-parity".into(),
+        task_id: result.reference.task_id.to_owned(), platform: "wex-sp-parity".into(),
         platform_version: env!("CARGO_PKG_VERSION").into(), engine: ENGINE.into(), evidence: "report-only".into(),
         input: input(task.seed),
         result: Report {

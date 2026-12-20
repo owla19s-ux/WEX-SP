@@ -3,19 +3,16 @@ mod http;
 use std::io;
 use std::path::Path;
 
-use wex_sp_parity::tasks::{Status, Store, Task};
+use wex_sp_parity::tasks::{Store, Task};
 use wex_sp_parity::vault::{archive_completed, Vault};
 
 const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT [VAULT_DIR]]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import";
 
 fn print_task(task: Task) {
-    let status = match &task.status {
-        Status::Pending => "pending",
-        Status::Interrupted => "interrupted",
-        Status::Completed(_) => "completed",
-    };
-    println!("id={} seed={} status={status}", task.id, task.seed);
-    if let Status::Completed(state) = task.status {
+    let receipt = task.receipt();
+    println!("id={} seed={} status={}", receipt.task_id, task.seed, receipt.status.as_str());
+    if let Some(result) = task.result() {
+        let state = result.value;
         println!("round={} rng_seed={} output={} active={} first={:?} peak={} cells={:?}",
             state.round, state.seed, state.output(), state.active(),
             state.first_output, state.peak, state.cells);

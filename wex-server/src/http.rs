@@ -15,7 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
-use wex_sp_parity::tasks::{Status, Store, Task};
+use wex_sp_parity::tasks::{Store, Task};
 use wex_sp_parity::vault::{disjoint_dirs, Vault};
 
 #[derive(Clone)]
@@ -150,16 +150,14 @@ async fn with_store<T: Send + 'static>(
 }
 
 fn task_reply(task: Task, include_result: bool) -> Reply {
-    let status = match &task.status {
-        Status::Pending => "pending",
-        Status::Interrupted => "interrupted",
-        Status::Completed(_) => "completed",
-    };
-    let mut body = json!({ "id": task.id, "seed": task.seed, "status": status });
+    let receipt = task.receipt();
+    // Keep the legacy domain fields in this HTTP projection, not the shared receipt.
+    let mut body = json!({ "id": receipt.task_id, "seed": task.seed, "status": receipt.status.as_str() });
     if include_result {
-        let Status::Completed(state) = task.status else {
+        let Some(result) = task.result() else {
             return fault(StatusCode::CONFLICT, "result_unavailable");
         };
+        let state = result.value;
         body["result"] = json!({
             "round": state.round, "rng_seed": state.seed,
             "cells": state.cells, "output": state.output(), "active": state.active(),
