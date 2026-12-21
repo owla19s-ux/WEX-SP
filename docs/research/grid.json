@@ -1,0 +1,18 @@
+{
+  "generator": "grid-v1",
+  "order": "amount-fastest",
+  "base": {
+    "format": "fixed-pulse-v2",
+    "nodes": ["a"], "edges": [],
+    "observers": ["a"], "source": "a", "route": "copy",
+    "rounds": 3, "amount": 1,
+    "parameters": {"gains": [1], "retain": 0, "threshold": 0}
+  },
+  "amounts": [1, 2],
+  "parameter_sets": [
+    {"gains": [1], "retain": 0, "threshold": 0},
+    {"gains": [-1], "retain": 0, "threshold": 0}
+  ],
+  "budget": 4,
+  "batch_size": 3
+}

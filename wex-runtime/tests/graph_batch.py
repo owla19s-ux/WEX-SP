@@ -138,6 +138,14 @@ def sweep(restart):
         call("research-create", "demo", body=dict(spec, seed=12), fail=True)
         manifest = root / "research-demo.json"
         saved = manifest.read_bytes()
+        # Reconstruct the original random-v1 field order and checksum independently.
+        old = dict(generator=spec["generator"], order=spec["order"], base=json.loads(json.dumps(spec["base"], sort_keys=True)),
+                   amounts=list(map(float, spec["amounts"])), seed=11, seeds=13,
+                   budget=65, batch_size=64)
+        digest = 0xcbf29ce484222325
+        for byte in json.dumps(["research-v1", "demo", old], separators=(",", ":")).encode():
+            digest = ((digest ^ byte) * 0x100000001b3) % (1 << 64)
+        assert json.loads(saved)["checksum"] == digest
         manifest.write_bytes(saved.replace(b'"budget":65', b'"budget":66'))
         call("research-step", "demo", fail=True)
         manifest.write_bytes(saved)
@@ -185,3 +193,39 @@ def sweep(restart):
 
 
 assert sweep(False) == sweep(True)
+
+
+def export_rows(*filters):
+    data = subprocess.check_output([binary, root, "research-export", "grid", *filters], timeout=5)
+    return [json.loads(line) for line in data.splitlines()]
+
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    grid = json.loads((Path(__file__).resolve().parents[2] / "docs/research/grid.json").read_bytes())
+    for change in [dict(parameter_sets=[]), dict(parameter_sets=None), dict(budget=3), dict(seed=1),
+                   dict(order="seed-fastest"), dict(parameter_sets=grid["parameter_sets"] +
+                       [dict(params, gains=[101])])]:
+        call("research-create", "grid", body=dict(grid, budget=8) | change, fail=True)
+    call("research-create", "grid", body=grid)
+    call("research-export", "grid", fail=True)
+    call("research-export", "grid", "unknown", fail=True)
+    assert call("research-status", "grid")["submitted"] == 0
+    worker = subprocess.Popen([binary,root,"graph-engine"])
+    try:
+        assert call("research-run","grid")["completed"] == 4
+    finally:
+        worker.kill()
+        worker.wait()
+    rows = export_rows()
+    assert rows == export_rows("completed") and export_rows("failed") == []
+    assert [r["index"] for r in rows] == list(range(4))
+    assert [r["id"] for r in rows] == ["grid-0-01","grid-0-02","grid-0-03","grid-3-01"]
+    for i, row in enumerate(rows):
+        assert row["snapshot"]["amount"] == i%2+1
+        assert row["snapshot"]["parameters"] == grid["parameter_sets"][i//2]
+        report = call("graph-result",row["id"])
+        values = report["observations"][0]["signal"]
+        assert row["observations"] == [dict(cell="a", minimum=min(values), maximum=max(values),
+                                            mean=sum(values)/len(values), last=values[-1])]
+    print("PASS offline grid 3+1, ordered export, filters and observation statistics")
