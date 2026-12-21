@@ -312,6 +312,30 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
         archived["task"]["edits"][0]["gain"] = 7
         assert sp.run([binary, clean, "graph-import"], input=json.dumps(archived).encode(),
                       capture_output=True, timeout=4).returncode != 0
-        cli(clean, "graph-import", data=blob)
+        dest = Path(clean) / "graph.trial.recovered.json"
+        assert not dest.exists()
+        staging = Path(clean) / ".graph-archive.tmp"
+        staging.mkdir()
+        assert sp.run([binary, clean, "graph-import"], input=blob,
+                      capture_output=True, timeout=4).returncode != 0
+        assert not dest.exists() and staging.is_dir()
+        staging.rmdir()
+        staging.write_bytes(blob[:32])  # Interrupted write before rename.
+        for _ in range(2):
+            cli(clean, "graph-import", data=blob)
+            assert cli(clean, "graph-export", "trial.recovered") == blob
+            assert not staging.exists()
+
+        # Prove the competing V1 archive is independently valid under this key.
+        competing = json.loads(exported)
+        competing["task"]["id"] = "recovered"
+        with tempfile.TemporaryDirectory() as other:
+            cli(other, "graph-import", data=json.dumps(competing).encode())
+            rival = cli(other, "graph-export", "trial.recovered")
+        assert rival != blob
+        assert sp.run([binary, clean, "graph-import"], input=rival,
+                      capture_output=True, timeout=4).returncode != 0
         assert cli(clean, "graph-export", "trial.recovered") == blob
+        assert not (Path(clean) / ".graph-slot.json").exists()
+        assert record("race").read_bytes() == source
     print("PASS repeated paused edits, failed writes, recovery retry, replay and clean archive")
