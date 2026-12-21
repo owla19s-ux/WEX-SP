@@ -299,6 +299,40 @@ with tempfile.TemporaryDirectory() as folder:
         cross("NaN",fail=True)
         assert right == {p.name:p.read_bytes() for p in Path(other).iterdir() if p.is_file()}
     assert before == {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
+    # Verification derives the complete selection from the original plan.
+    verify = ("research-verify", "grid", "full")
+    selected = ("research-verify-selected", "grid", "subset")
+    state = root / ".research-verify-full.json"
+    call(*verify, "0", fail=True)
+    call(*verify, "1")
+    import fcntl
+    with (root / ".research-verify-full.lock").open("r+") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        call(*verify,fail=True)
+        assert call("research-verify-status","grid","full")["scanned"] == 1
+    saved = state.read_bytes()
+    progress = call("research-verify-status", "grid", "full")
+    assert progress["scanned"] == progress["verified"] == 1 and not progress["finished"]
+    call("research-verify-selected", "grid", "full", body=query, fail=True)
+    state.write_bytes(saved[:-1])
+    call(*verify, fail=True)
+    state.write_bytes(saved)
+    obstacle = root / ".research-verify-full.tmp"
+    obstacle.mkdir()
+    call(*verify, "1", fail=True)
+    obstacle.rmdir()
+    assert state.read_bytes() == saved
+    resumed = call(*verify)
+    assert resumed["finished"] and resumed["verified"] == 4 and resumed["replayed_now"] == 3
+    assert call(*verify)["replayed_now"] == 0
+    assert call("research-verify","grid","continuous")["verified"] == resumed["verified"]
+    partial = call(*selected, "3", body=query)
+    assert partial["scanned"] == 3 and partial["verified"] == 1
+    call(*selected, body=dict(query,max_clipped=1), fail=True)
+    final = call(*selected, body=query)
+    assert final["finished"] and final["verified"] == len(candidates) and final["replayed_now"] == 1
+    assert all((root / name).read_bytes() == data for name,data in before.items())
+    print("PASS resumable full and selected verification, corrupt checkpoint, failed write and retry")
     # Keep the aggregate statistics unchanged while altering the original trace.
     path = root / "graph-v1-grid-0-01.json"
     changed = json.loads(path.read_bytes())
@@ -306,3 +340,15 @@ with tempfile.TemporaryDirectory() as folder:
     path.write_text(json.dumps(changed))
     assert replay(rows[:1],fail=True)[0]["verified"] is False
     print("PASS cross-directory 3+1 vs 2+2, candidate replay, tamper checks and full trace verification")
+    call(*verify, fail=True)
+    call("research-verify","grid","fresh",fail=True)
+    call(*selected,body=query,fail=True)
+    print("PASS changed prefix rejected even for skipped cases and fresh mismatch detected")
+
+
+# Run the documented local smoke test against the binary built by this test.
+import os
+script = Path(__file__).resolve().parents[2] / "docs/research/check-offline.sh"
+with tempfile.TemporaryDirectory(prefix="offline check ") as tmp:
+    subprocess.run(["bash",script],check=True,timeout=40,
+                   env=dict(os.environ, WEX_RUNTIME=str(Path(binary).resolve()), TMPDIR=tmp))

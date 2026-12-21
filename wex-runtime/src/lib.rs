@@ -8,8 +8,12 @@ pub mod vault;
 /// Shared CLI dispatch for the standalone runtime and the service compatibility entry point.
 pub fn command(args: &[String]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput,
-        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-step ID | research-run ID | research-status ID | research-export ID [STATUS] | research-select ID | research-replay ID | research-compare ID OTHER_DIR OTHER_ID TOLERANCE | graph-compare LEFT RIGHT TOLERANCE | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
+        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-step ID | research-run ID | research-status ID | research-export ID [STATUS] | research-select ID | research-replay ID | research-verify ID SESSION [LIMIT] | research-verify-selected ID SESSION [LIMIT] | research-verify-status ID SESSION | research-compare ID OTHER_DIR OTHER_ID TOLERANCE | graph-compare LEFT RIGHT TOLERANCE | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
     match args {
+        [dir, op, id, session, limit @ ..] if
+            (matches!(op.as_str(), "research-verify" | "research-verify-selected") && limit.len() <= 1)
+            || (op == "research-verify-status" && limit.is_empty()) =>
+            return graph_store::research::verify::command(dir, op, id, session, limit.first()),
         [dir, op, id] if op == "research-replay" =>
             return graph_store::research::replay(dir, id),
         [dir, op, id, other, other_id, tolerance] if op == "research-compare" =>

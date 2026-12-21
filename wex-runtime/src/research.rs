@@ -229,7 +229,7 @@ fn export_record(record: &Record, index: u64, status: &Value) -> io::Result<Valu
     Ok(row)
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
     all: Vec<Condition>,
@@ -237,7 +237,7 @@ struct Selection {
     max_clipped: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Condition {
     cell: String,
@@ -486,17 +486,8 @@ pub(crate) fn replay(dir: &str, id: &str) -> io::Result<()> {
         if candidate != export_record(&record, index, &json!("completed"))? {
             return Err(io::Error::other(format!("candidate differs from source at index {index}")));
         }
-        let State::Completed(original) = &record.state else { return Err(bad()) };
-        if record.edits.len() > 256 || record.checkpoint.is_some() {
-            return Err(io::Error::other("invalid replay history"));
-        }
-        let actual = run_job(&record.snapshot, None, &mut record.edits, |_, _, _, _, _| {})
-            .map_err(io::Error::other)?;
-        let verified = original == &actual;
-        let mut row = compare_reports(original, &actual, 0.0)?;
-        row["index"] = json!(index);
-        row["id"] = json!(record.id);
-        row["verified"] = json!(verified);
+        let row = verify_record(&mut record, index)?;
+        let verified = row["verified"] == true;
         writeln!(io::stdout().lock(), "{row}")?;
         checked += 1;
         if !verified { mismatches += 1; }
@@ -506,3 +497,21 @@ pub(crate) fn replay(dir: &str, id: &str) -> io::Result<()> {
     if mismatches != 0 { return Err(io::Error::other("replay mismatch")); }
     Ok(())
 }
+
+fn verify_record(record: &mut Record, index: u64) -> io::Result<Value> {
+    let State::Completed(original) = &record.state else { return Err(bad()) };
+    if record.edits.len() > 256 || record.checkpoint.is_some() {
+        return Err(io::Error::other("invalid replay history"));
+    }
+    let actual = run_job(&record.snapshot, None, &mut record.edits, |_, _, _, _, _| {})
+        .map_err(io::Error::other)?;
+    let verified = original == &actual;
+    let mut row = compare_reports(original, &actual, 0.0)?;
+    row["index"] = json!(index);
+    row["id"] = json!(record.id);
+    row["verified"] = json!(verified);
+    Ok(row)
+}
+
+#[path = "verify.rs"]
+pub(crate) mod verify;

@@ -101,3 +101,26 @@ kill "$worker"
 research-compare 按全局序号配对，允许不同批次大小。两边项数必须相同，每对必须已完成且观察点集合和轮数一致。自行确认两份清单的枚举顺序有可比性。程序不会按参数重新排序。标准输出逐项列出两边 ID、快照是否相同 same_snapshot、编辑记录是否相同 same_edits 以及 graph-compare 的信号差异。标准错误汇总 compared 和超差项数 outside_tolerance。存在信号差异仍可成功完成比对，超差统计只针对信号。遇到无法配对的记录以非零状态退出，不应把部分输出当作完整结果。
 
 两个命令只读原实验目录，每侧仅缓存当前批次的核对结果，不会自动提交任务或保存进度。大规模运行和性能验证由用户安排。
+
+## 一条命令做离线自检
+
+在 Linux 仓库根目录执行 `bash docs/research/check-offline.sh`。需要 Bash、GNU timeout、Rust 1.89 以上及已缓存的依赖。脚本默认离线构建，也可将 WEX_RUNTIME 指向此次构建的可执行文件。仅在新临时目录运行四个合成方案，排队运行限时 30 秒，随后停止脚本启动的引擎，筛出两项并检查回放和断点恢复。目录路径会打印出来，脚本不会清理数据。
+
+## 按清单恢复复验
+
+以下沿用 grid 样例。无需启动引擎。每个会话名在运行目录内唯一，使用 1 至 40 个小写字母、数字、下划线或连字符。
+
+```sh
+"$bin" "$run" research-verify grid full 1
+"$bin" "$run" research-verify-status grid full
+"$bin" "$run" research-verify grid full
+"$bin" "$run" research-verify-selected grid subset 3 < docs/research/select.json
+"$bin" "$run" research-verify-selected grid subset < docs/research/select.json
+```
+
+末尾可选正整数限制本次新增扫描的方案数，包含未命中项。省略时扫描到清单末尾。按 Ctrl+C 停止，重新执行同一命令继续。每处理一项原子保存一次，尚未落盘的最后一项可能重新执行。同一会话仅允许一个写入者。状态查询读取最近的断点，不复核源数据。
+
+- scanned 是已扫描的前缀长度，verified 是累计通过逐轮复验的项数，replayed_now 是本次重算项数。finished 为 true 表示已扫描到末尾。全量模式应有 verified 等于 total。筛选模式允许零命中。
+- 全量模式核对每条原始报告。筛选模式直接对原始清单重新应用 research-select 条件，无需候选文件，仅重算命中项。两种模式都要求扫描到的批次已归档、任务已完成。遇到缺项、失败、中断、复验不符或损坏时停止，保留上一有效进度。
+- 复验在原目录另写 .research-verify-会话名.json、同名前缀的锁文件和临时文件。原计划、任务和批次保持不变。重启逐项读取已扫描记录，包括未命中项，核对累计校验值后跳过这些项的计算。已完成的会话再次执行也会复核记录。开销随历史长度增长。
+- 校验值用于发现意外变化，不提供防篡改保证。请使用可信目录，保留原始记录和筛选条件。修改条件、升级计算内核或需要全新重算时请换会话名。断点或历史异常时先检查原数据，程序不会自动清除断点。
