@@ -365,7 +365,8 @@ try {
     assert.deepEqual(restored.result,edited.result);
     console.log("Browser explicit recovery preserved one paused edit and its source");
     for (const [kind, channel, value] of [
-        ["capacity","actual_2",-0.25], ["clock","rising_1",1]
+        ["capacity","actual_2",-0.25], ["clock","rising_1",1],
+        ["receiver","output",10], ["positive","rising_1",1]
     ]) {
         const id="probe-"+kind;
         await evalPage(`document.getElementById("task").value="${id}";
@@ -390,6 +391,15 @@ try {
         await retry(()=>evalPage('!document.getElementById("replay").hidden'),"probe replay");
         const before=await query(id+"/result");
         assert.equal(before.format,"mechanism-http-result-v1");
+        const trace = name=>before.result.observations.find(o=>o.cell===name).signal;
+        if (kind==="receiver") {
+            assert.deepEqual(trace("output").slice(0,5),[0,10,10,0,0]);
+            assert.deepEqual(trace("pending_1").slice(0,5),[0,5,0,0,0]);
+        }
+        if (kind==="positive") {
+            assert.deepEqual(trace("rising_1").slice(0,6),[0,1,0,0,1,0]);
+            assert.deepEqual(trace("output_1").slice(0,6),[0,1,1,1,4,4]);
+        }
         assert.equal(await evalPage(`(()=>{
             const frame=document.getElementById("frame");
             frame.value=2;

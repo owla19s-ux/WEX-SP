@@ -43,17 +43,25 @@ export function pulseSnapshot(input) {
 
 export function mechanismSnapshot(input) {
     const {format, inputs, ...options} = input;
-    const capacity = format === "capacity-probe-v1";
-    check(capacity || format === "clock-probe-v1", "unsupported_mechanism");
+    const receiver = format === "capacity-probe-v2";
+    const positive = format === "clock-probe-v2";
+    const capacity = receiver || format === "capacity-probe-v1";
+    check(capacity || positive || format === "clock-probe-v1", "unsupported_mechanism");
     if (capacity) {
         check(Number.isFinite(options.capacity) && options.capacity >= 0 && options.capacity <= 1e9 &&
             Number.isInteger(options.depth) && options.depth >= 0 && options.depth <= 1000, "invalid_capacity");
     }
-    check(Object.keys(options).length === (capacity ? 2 : 0), "unsupported_mechanism_fields");
+    if (receiver) {
+        check(Number.isFinite(options.gain) && Math.abs(options.gain) <= 100 &&
+            Number.isFinite(options.retain) && options.retain >= 0 && options.retain <= 1 &&
+            Number.isFinite(options.threshold) && options.threshold >= 0 && options.threshold <= 1e9,
+            "invalid_receiver");
+    }
+    check(Object.keys(options).length === (receiver ? 5 : capacity ? 2 : 0), "unsupported_mechanism_fields");
     check(Array.isArray(inputs) && inputs.length > 0 && inputs.length <= 1000, "invalid_rounds");
     const rows = Array.from(inputs, row => {
         check(Array.isArray(row) && row.length === (capacity ? 2 : 3) &&
-            [...row].every(v => capacity ? Number.isFinite(v) && Math.abs(v) <= 1e9 :
+            [...row].every(v => (capacity || positive) ? Number.isFinite(v) && Math.abs(v) <= 1e9 :
                 Number.isInteger(v) && v >= -2147483648 && v <= 2147483647), "invalid_wave");
         return [...row];
     });

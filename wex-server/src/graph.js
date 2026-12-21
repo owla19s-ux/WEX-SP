@@ -7,13 +7,17 @@ const spec = {
     edges:nodes.slice(1).map((to,i) => ({from:nodes[i],to,weight:1}))
 };
 const probes = {
+    receiver: {format:"capacity-probe-v2", capacity:5, depth:1, gain:2, retain:0, threshold:8,
+        inputs:Array.from({length:100}, (_,i)=>i%4===0 ? [10,0] : [0,0])},
+    positive: {format:"clock-probe-v2",
+        inputs:Array.from({length:100}, (_,i)=>[i+1, [2,3,0,0.5,-1][i%5], i%6<3 ? 0.5 : 0])},
     capacity: {format:"capacity-probe-v1", capacity:1, depth:2,
         inputs:Array.from({length:100}, (_,i)=>[[3,-1],[2,-2],[7,-3]][i%10] || [0,0])},
     clock: {format:"clock-probe-v1",
         inputs:Array.from({length:100}, (_,i)=>[i+1, Number(i%4<2), Number(i%6<3)])}
 };
 const labels = {actual:"实际接收", pending:"待处理", dropped:"丢弃", batches:"排队批次",
-    rising:"上升沿", output:"输出"};
+    served:"处理量", clipped:"限幅标记", rising:"上升沿", output:"输出"};
 function showChannels(entries) {
     el("signals").replaceChildren(...entries.map(([key,value])=>{
         const [kind,line]=key.split("_");
