@@ -183,3 +183,14 @@ Choose a new task ID for each run. While paused the page shows the saved
 checkpoint channels. Reopen by ID after reconnecting. After completion
 the frame slider reads the returned observations locally without sending
 control requests. Probe plans do not accept V2 gain edits.
+
+## Linux pulse diagnostics
+
+Run cargo test --locked --test graph_baseline (add --release for optimized
+measurements). Each WEX_RING line uses a fresh test process, one warmup,
+then three samples per metric (median). A V1 unit pulse circulates in a
+100/128/500-node ring with 1 or 32 channels sampled every round. Compute
+includes parsing and validation over 1000 rounds. Checkpoint timings cover
+in-memory JSON at round 500. Resume includes validation and the remaining
+500 rounds. VmHWM covers the entire case including test buffers. No disk
+sync or archive costs are included. Compare only matching builds and hosts.
