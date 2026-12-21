@@ -282,6 +282,16 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     until(lambda: request("race").get("phase") == "paused")
     saved = request("race")
     assert saved["round"] == frozen["round"] + 1 == saved["checkpoint_round"]
+    # Cross a round boundary before editing again and losing the engine.
+    prior = latest
+    third = dict(edit, gain=-4, revision=saved["revision"])
+    post("gain", dict(third, revision=prior["revision"]), 409)
+    assert request("race") == saved
+    latest = post("gain", third, 200)
+    assert latest["edits"] == prior["edits"] + [dict(
+        third, before=3, revision=latest["revision"],
+        after_round=saved["round"], source="manager")]
+    post("gain", third, 409)
     stop(engine)
     engine = launch("graph-engine")
     until(record("race").exists)
@@ -301,7 +311,7 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     assert post("recover", {"target":"recovered"}, 409)["error"] == "recovery_target_exists"
     report = request("recovered/result")
     assert report["edits"] == latest["edits"]
-    assert report["result"]["observations"][-1]["signal"] == [0]*99 + [3]
+    assert report["result"]["observations"][-1]["signal"] == [0]*99 + [-4]
     stop(manager)
     with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
         cli(vault, "graph-archive", work, "trial", "recovered")
