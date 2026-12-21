@@ -3,6 +3,8 @@
 仓库包含 Rust 计算引擎、管理服务、共享数据类型和公开合成网页。
 正式站点、私人方案和真实实验数据不进入此仓库。
 
+[元器件机制手册（49 条）](docs/research/component-mechanisms.md) · [基础机制对照实验](docs/research/basic-mechanisms.md)
+
 | 目录 | 职责 |
 | --- | --- |
 | [wex-engine](wex-engine/) | 图计算、容量与时钟机制、批次参数校验、离线命令和计算回归 |
