@@ -1,5 +1,5 @@
 use serde_json::json;
-use wex_sp_parity::graph::{run, run_from, Checkpoint};
+use wex_engine::graph::{run, run_from, Checkpoint};
 
 fn spec(input: serde_json::Value) -> serde_json::Value {
     json!({"format":"input-graph-v1","input":input,"source":"a","nodes":["a","b"],

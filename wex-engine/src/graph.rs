@@ -2,6 +2,7 @@
 //! Layout, mutable mechanisms, replay, and full Node project import are out of scope.
 
 use serde::{Deserialize, Serialize};
+pub use wex_protocol::{Checkpoint, GainEdit, Observation, Report};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -98,20 +99,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Observation {
-    pub cell: String,
-    /// Values after each completed round. Index 0 is round 1.
-    pub signal: Vec<f64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Report {
-    pub rounds: usize,
-    pub clipped_values: usize,
-    pub observations: Vec<Observation>,
-}
-
 fn valid_id(id: &str) -> bool {
     (1..=48).contains(&id.len())
         && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
@@ -130,15 +117,6 @@ pub fn run_observed(config: &str, mut after: impl FnMut(usize, usize)) -> Result
     run_from(config, None, |round, _, report| after(round, report.rounds))
 }
 
-/// State at a completed round. The next round reads only these values.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Checkpoint {
-    pub round: usize,
-    pub values: Vec<f64>,
-    pub report: Report,
-}
-
 /// Continue without injecting the initial pulse or replaying earlier rounds.
 pub fn run_from(
     config: &str,
@@ -146,17 +124,6 @@ pub fn run_from(
     mut after: impl FnMut(usize, &[f64], &Report),
 ) -> Result<Report, Error> {
     run_edited(config, saved, &mut Vec::new(), |n, v, r, _| after(n, v, r))
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GainEdit {
-    pub cell: String,
-    pub after_round: usize,
-    pub before: f64,
-    pub gain: f64,
-    pub revision: u64,
-    pub source: String,
 }
 
 pub fn run_edited(

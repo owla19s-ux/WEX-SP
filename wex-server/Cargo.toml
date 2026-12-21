@@ -1,13 +1,15 @@
 [package]
 name = "wex-sp-parity"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 default-run = "wex-sp-parity"
-rust-version = "1.89"
-publish = false
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+wex-protocol.workspace = true
+wex-engine.workspace = true
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }
-serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }

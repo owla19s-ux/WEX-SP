@@ -1,4 +1,4 @@
-use wex_sp_parity::capacity::{Receiver, Tick};
+use wex_engine::capacity::{Receiver, Tick};
 
 #[test]
 fn signed_contention_overflow_and_restart() {

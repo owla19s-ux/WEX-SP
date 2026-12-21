@@ -30,7 +30,7 @@ the slot. It never replays a claimed job automatically. A queued job that
 has never started remains eligible. Stop the server before using the
 existing offline graph-archive command. The engine can remain running.
 
-Run cargo test --locked --offline after fetching dependencies. Linux tests
+Run cargo test --locked --offline --workspace after fetching dependencies. Linux tests
 require Python 3. The independent test uses a synthetic five-board chain,
 terminates real processes, checks reconnect, completed report equivalence,
 offline receipts, clean archive restore, and interrupted job handling.
@@ -186,7 +186,7 @@ control requests. Probe plans do not accept V2 gain edits.
 
 ## Linux pulse diagnostics
 
-Run cargo test --locked --test graph_baseline (add --release for optimized
+Run cargo test --locked -p wex-engine --test graph_baseline (add --release for optimized
 measurements). Each WEX_RING line uses a fresh test process, one warmup,
 then three samples per metric (median). A V1 unit pulse circulates in a
 100/128/500-node ring with 1 or 32 channels sampled every round. Compute

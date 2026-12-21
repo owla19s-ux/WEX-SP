@@ -3,7 +3,7 @@
 //! the prior local value, dropping magnitudes strictly below one quarter.
 //! All values are dyadic; exact equality catches even one-round shifts.
 use serde_json::json;
-use wex_sp_parity::graph::{run_from, Checkpoint};
+use wex_engine::graph::{run_from, Checkpoint};
 
 #[test]
 fn five_board_retention_matches_every_round_and_every_restart_boundary() {
@@ -71,7 +71,7 @@ fn signed_gain_and_threshold_matrix_matches_every_observer() {
         for retain in [0.0, 0.5, 1.0] {
             for threshold in [0.0, 0.25, 1.0] {
                 let (_, config) = chain(gain, retain, threshold);
-                let report = wex_sp_parity::graph::run(&config).unwrap();
+                let report = wex_engine::graph::run(&config).unwrap();
                 assert_eq!(report.observations.len(), 10);
                 assert_eq!(report.clipped_values, 0);
                 let mut cells = [0.0_f64; 10];

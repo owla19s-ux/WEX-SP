@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from http.client import HTTPConnection
 from urllib.parse import urlsplit
 import json
+import os
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -22,6 +23,15 @@ spec = dict(format="fixed-pulse-v1", nodes=nodes, source=nodes[0],
             edges=[{"from": a, "to": b, "weight": 1} for a, b in zip(nodes, nodes[1:])],
             observers=[nodes[0], nodes[-1]], rounds=100, route="copy", amount=1)
 payload = json.dumps(spec).encode()
+
+
+def compare_offline(snapshot, report):
+    # CI supplies the binary built explicitly from the current checkout.
+    offline = os.environ.get("WEX_OFFLINE_ENGINE")
+    if offline:
+        output = sp.run([offline], input=snapshot, capture_output=True, check=True, timeout=5)
+        assert json.loads(output.stdout) == report
+        print("PASS offline and independent engine parity", json.loads(snapshot)["format"])
 
 
 def until(check):
@@ -77,6 +87,7 @@ with pc_directory("work") as work, ExitStack() as stack:
     engine = launch("graph-engine")
     until(record("solo").exists)
     baseline = json.loads(record("solo").read_bytes())["state"]["Completed"]
+    compare_offline(payload, baseline)
     assert baseline["observations"][1]["signal"] == [0] * 99 + [1]
     stop(engine)
 
@@ -435,6 +446,7 @@ for plan, channels in [
         request("continuous", payload, 202)
         until(record("continuous").exists)
         assert recovered["result"] == request("continuous/result")["result"]
+        compare_offline(payload, recovered["result"])
         assert record("race").read_bytes() == source
         request("bad", json.dumps(dict(plan, unsupported=1)).encode(), 202)
         until(record("bad").exists)

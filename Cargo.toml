@@ -1,0 +1,15 @@
+[workspace]
+members = ["wex-protocol", "wex-engine", "wex-server"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+wex-protocol = { path = "wex-protocol" }
+wex-engine = { path = "wex-engine" }

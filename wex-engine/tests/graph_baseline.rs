@@ -3,7 +3,7 @@
 
 use serde_json::json;
 use std::{io::Write, process::Command, time::Instant};
-use wex_sp_parity::graph::{run, run_from, Checkpoint};
+use wex_engine::graph::{run, run_from, Checkpoint};
 
 fn median(mut samples: [u128; 3]) -> u128 {
     samples.sort_unstable();

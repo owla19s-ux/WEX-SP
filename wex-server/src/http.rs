@@ -121,7 +121,7 @@ async fn local_only(State(api): State<Api>, req: Request, next: Next) -> Respons
 }
 
 async fn demo_page(State(api): State<Api>) -> Html<String> {
-    let template = include_str!("demo.html");
+    let template = include_str!("../../wex-web/demo.html");
     Html(if api.vault.is_some() {
         template.replace("data-archive-enabled=\"false\"", "data-archive-enabled=\"true\"")
     } else {
@@ -130,7 +130,7 @@ async fn demo_page(State(api): State<Api>) -> Html<String> {
 }
 
 async fn demo_script() -> ([(axum::http::HeaderName, &'static str); 1], &'static str) {
-    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("demo.js"))
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("../../wex-web/demo.js"))
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -256,9 +256,9 @@ pub(crate) fn engine_page(dir:&Path)->io::Result<()> {
     let host=socket.local_addr()?.to_string();
     let api=Api{host:host.clone(),graphs:Arc::new(Mutex::new(graphs)),store:None,vault:None};
     let app=graph_routes()
-        .route("/demo/graph",get(||async{Html(include_str!("graph.html"))}))
-        .route("/demo/graph.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("graph.js"))}))
-        .route("/demo/graph-client.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("graph-client.js"))}))
+        .route("/demo/graph",get(||async{Html(include_str!("../../wex-web/graph.html"))}))
+        .route("/demo/graph.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("../../wex-web/graph.js"))}))
+        .route("/demo/graph-client.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("../../wex-web/graph-client.js"))}))
         .layer(middleware::from_fn_with_state(api.clone(),local_only))
         .with_state(api);
     let rt=tokio::runtime::Builder::new_current_thread().enable_all().build()?;

@@ -1,0 +1,3 @@
+[build]
+# Keep the original Linux CLI paths for existing scripts and runtime guides.
+target-dir = "wex-server/target"

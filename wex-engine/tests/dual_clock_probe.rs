@@ -1,4 +1,4 @@
-use wex_sp_parity::clock::ClockPair;
+use wex_engine::clock::ClockPair;
 
 #[test]
 fn simultaneous_edges_sample_old_stage_and_held_clocks_do_not_retrigger() {
