@@ -8,11 +8,13 @@ pub mod vault;
 /// Shared CLI dispatch for the standalone runtime and the service compatibility entry point.
 pub fn command(args: &[String]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput,
-        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-step ID | research-run ID | research-status ID | research-export ID [STATUS] | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
+        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-step ID | research-run ID | research-status ID | research-export ID [STATUS] | research-select ID | graph-compare LEFT RIGHT TOLERANCE | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
     match args {
+        [dir, op, left, right, tolerance] if op == "graph-compare" =>
+            return graph_store::research::compare(dir, left, right, tolerance),
         [dir, op, id, filter @ ..] if op == "research-export" && filter.len() <= 1 =>
             return graph_store::research::command(dir, op, id, filter.first().map(String::as_str)),
-        [dir, op, id] if matches!(op.as_str(), "research-create" | "research-run" | "research-step" | "research-status") =>
+        [dir, op, id] if matches!(op.as_str(), "research-create" | "research-run" | "research-step" | "research-status" | "research-select") =>
             return graph_store::research::command(dir, op, id, None),
         [dir, op, id] if op == "graph-batch" || op == "graph-batch-status" =>
             return graph_store::batch_command(dir, id, op == "graph-batch-status"),

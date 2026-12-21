@@ -1,0 +1,7 @@
+{
+  "all": [
+    {"cell": "a", "metric": "minimum", "lower": -2, "upper": -1},
+    {"cell": "a", "metric": "maximum", "lower": 0, "upper": 0}
+  ],
+  "max_clipped": 0
+}

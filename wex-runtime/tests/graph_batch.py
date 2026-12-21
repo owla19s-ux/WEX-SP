@@ -209,6 +209,7 @@ with tempfile.TemporaryDirectory() as folder:
         call("research-create", "grid", body=dict(grid, budget=8) | change, fail=True)
     call("research-create", "grid", body=grid)
     call("research-export", "grid", fail=True)
+    call("research-select", "grid", body=dict(all=[dict(cell="a",metric="last",lower=0,upper=1)]),fail=True)
     call("research-export", "grid", "unknown", fail=True)
     assert call("research-status", "grid")["submitted"] == 0
     worker = subprocess.Popen([binary,root,"graph-engine"])
@@ -229,3 +230,32 @@ with tempfile.TemporaryDirectory() as folder:
         assert row["observations"] == [dict(cell="a", minimum=min(values), maximum=max(values),
                                             mean=sum(values)/len(values), last=values[-1])]
     print("PASS offline grid 3+1, ordered export, filters and observation statistics")
+
+    query = json.loads((Path(__file__).resolve().parents[2] / "docs/research/select.json").read_bytes())
+
+    def select(body):
+        output = subprocess.check_output([binary,root,"research-select","grid"],
+                                         input=json.dumps(body).encode(),timeout=5)
+        return [json.loads(line) for line in output.splitlines()]
+
+    before = {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
+    assert select(query) == rows[2:]
+    condition = query["all"][0]
+    assert select(dict(all=[dict(condition,lower=0,upper=0),query["all"][1]])) == []
+    assert select(dict(all=[dict(condition,metric="mean",lower=0,upper=1)])) == rows[:2]
+    for change in [dict(cell="missing"),dict(metric="typo"),dict(lower=2),dict(extra=1)]:
+        call("research-select","grid",body=dict(all=[dict(condition,**change)]),fail=True)
+    for bad in [dict(all=[]),dict(query,extra=1),dict(query,max_clipped=None)]:
+        call("research-select","grid",body=bad,fail=True)
+    def compare(tolerance):
+        return call("graph-compare","grid-0-01","grid-3-01",str(tolerance))
+    diff = compare(0)
+    assert not diff["within_tolerance"]
+    assert diff["observations"] == [dict(cell="a",max_abs_delta=3,first_difference=1,
+                                          differing_rounds=1)]
+    assert compare(3)["within_tolerance"]
+    for tolerance in ["-1","NaN","inf"]:
+        call("graph-compare","grid-0-01","grid-3-01",tolerance,fail=True)
+    call("graph-compare","grid-0-01","missing","0",fail=True)
+    assert before == {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
+    print("PASS read-only selection, cross-batch comparison, tolerance and invalid queries")

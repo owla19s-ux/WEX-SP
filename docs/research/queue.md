@@ -57,3 +57,19 @@ grid-v1 按 parameter_sets 的顺序取完整参数组，每组依次遍历 amou
 research-export 也支持旧清单。可选一个状态 completed、failed 或 interrupted，省略则输出全部。每行一个 JSON 对象，按全局序号递增，保留原序号 index、任务 id、状态、快照与增益编辑。成功项含轮数、削顶次数、每个观察点全轮次的最小值、最大值、算术平均和末值，其他项含原因。完整序列用 graph-result 按任务 ID 读取。统计不判定任何机制。
 
 导出按批核对，未归档或记录损坏时以非零状态退出，可能已输出前面批次。仅在命令成功后使用文件。重复导出请换新文件名以保留已有导出。
+
+## 数值筛选与逐轮比对
+
+沿用上面的 grid 目录，引擎可以保持关闭。两个命令都只读。以仓库根目录为工作目录，先提取候选，再比对指定的两条结果。
+
+```sh
+"$bin" "$run" research-select grid < docs/research/select.json > "$run/candidates.jsonl.tmp" &&
+  mv -n "$run/candidates.jsonl.tmp" "$run/candidates.jsonl"
+"$bin" "$run" graph-compare grid-0-01 grid-3-01 0
+```
+
+请使用新的输出路径。仅使用成功退出后的完整文件。筛选沿用 research-export 的逐批核对和输出格式，保留原始序号和任务 ID。只选 completed 项，空输出且退出成功表示没有匹配项。示例应选出序号 2 和 3。可用 graph-result 加命中的任务 ID 读取全序列。
+
+筛选文件最多 256 KiB。all 中的 1 至 64 个条件必须同时满足。cell 必须在模板观察点中。metric 支持 minimum、maximum、mean、last。lower 和 upper 是包含两端的有限数值区间。可选 max_clipped 限制整张图在所有轮次的削顶总次数。筛选不对命中项作机制判断。
+
+graph-compare 在同一目录中读取两个已完成任务，按观察点名称对齐，要求轮数和观察点集合相同。末尾参数为非负绝对容差。每个观察点列出最大绝对差 max_abs_delta、首个超差轮次 first_difference（从 1 开始，无则为 null）及超差轮数 differing_rounds。示例中最大差为 3，首轮超差。差值等于容差时视为通过。命令成功表示已完成比对，脚本应读取 within_tolerance 判断全部信号是否在容差内。削顶次数按左右顺序单列，不参与判定。相同信号不代表快照或内部状态相同。

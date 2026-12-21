@@ -142,13 +142,16 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io
     if !cfg!(target_os = "linux") || !valid(id) || id.len() > 40 {
         return Err(io::Error::other("expected a Linux research ID of 1 to 40 characters"));
     }
-    let export = op == "research-export";
+    let export = matches!(op, "research-export" | "research-select");
     if !matches!(filter, None | Some("completed" | "failed" | "interrupted")) {
         return Err(io::Error::other("expected completed, failed or interrupted"));
     }
     let tasks = GraphTasks::open(Path::new(dir))?;
     let plan = open_plan(&tasks, id, op == "research-create")?;
     let total = plan.count()?;
+    let selection = if op == "research-select" {
+        Some(Selection::read(&plan.base)?)
+    } else { None };
     let run = op == "research-run";
     let mut start = 0;
     let mut submitted = 0;
@@ -170,7 +173,10 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io
         }
         for (offset, case) in status["cases"].as_array().ok_or_else(bad)?.iter().enumerate() {
             if export && (filter.is_none() || filter == case["status"].as_str()) {
-                export_case(&tasks, start + offset as u64, case)?;
+                let row = export_case(&tasks, start + offset as u64, case)?;
+                if selection.as_ref().map_or(Ok(true), |s| s.matches(&row))? {
+                    writeln!(io::stdout().lock(), "{row}")?;
+                }
             }
             match case["status"].as_str() {
                 Some("completed") => completed += 1,
@@ -190,7 +196,7 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io
     Ok(())
 }
 
-fn export_case(tasks: &GraphTasks, index: u64, case: &Value) -> io::Result<()> {
+fn export_case(tasks: &GraphTasks, index: u64, case: &Value) -> io::Result<Value> {
     let id = case["id"].as_str().ok_or_else(bad)?;
     let record = tasks.read(id)?.ok_or_else(bad)?;
     let snapshot: Value = serde_json::from_str(&record.snapshot)?;
@@ -217,5 +223,155 @@ fn export_case(tasks: &GraphTasks, index: u64, case: &Value) -> io::Result<()> {
         State::Failed(reason) => row["reason"] = json!(reason),
         _ => return Err(bad()),
     }
-    writeln!(io::stdout().lock(), "{row}")
+    Ok(row)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    all: Vec<Condition>,
+    #[serde(default, deserialize_with = "present")]
+    max_clipped: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Condition {
+    cell: String,
+    metric: String,
+    lower: f64,
+    upper: f64,
+}
+
+impl Selection {
+    fn read(base: &Value) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        io::stdin().take(graph::MAX_CONFIG_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > graph::MAX_CONFIG_BYTES {
+            return Err(io::Error::other("selection exceeds 256 KiB"));
+        }
+        let query: Self = serde_json::from_slice(&bytes)?;
+        let observers = base["observers"].as_array().ok_or_else(bad)?;
+        if !(1..=64).contains(&query.all.len()) {
+            return Err(io::Error::other("expected 1 to 64 conditions"));
+        }
+        for c in &query.all {
+            if !observers.iter().any(|v| v.as_str() == Some(c.cell.as_str())) {
+                return Err(io::Error::other(format!("unknown observer: {}", c.cell)));
+            }
+            if !matches!(c.metric.as_str(), "minimum" | "maximum" | "mean" | "last")
+                || !c.lower.is_finite() || !c.upper.is_finite() || c.lower > c.upper {
+                return Err(io::Error::other("invalid metric or interval"));
+            }
+        }
+        Ok(query)
+    }
+
+    fn matches(&self, row: &Value) -> io::Result<bool> {
+        if row["status"] != "completed" { return Ok(false); }
+        if let Some(limit) = self.max_clipped {
+            if row["clipped_values"].as_u64().ok_or_else(bad)? > limit { return Ok(false); }
+        }
+        let stats = row["observations"].as_array().ok_or_else(bad)?;
+        for c in &self.all {
+            let value = stats.iter().find(|v| v["cell"].as_str() == Some(c.cell.as_str()))
+                .and_then(|v| v[c.metric.as_str()].as_f64())
+                .ok_or_else(|| io::Error::other("missing observation statistic"))?;
+            if !(c.lower..=c.upper).contains(&value) { return Ok(false); }
+        }
+        Ok(true)
+    }
+}
+
+pub(crate) fn compare(dir: &str, left: &str, right: &str, tolerance: &str) -> io::Result<()> {
+    let tolerance = tolerance.parse::<f64>().ok()
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .ok_or_else(|| io::Error::other("expected finite nonnegative absolute tolerance"))?;
+    let tasks = GraphTasks::open(Path::new(dir))?;
+    let read = |id: &str| -> io::Result<Report> {
+        let record = tasks.read(id)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        match record.state {
+            State::Completed(report) => Ok(report),
+            _ => Err(io::Error::other("comparison requires completed tasks")),
+        }
+    };
+    let a = read(left)?;
+    let b = read(right)?;
+    let mut result = compare_reports(&a, &b, tolerance)?;
+    result["left"] = json!(left);
+    result["right"] = json!(right);
+    writeln!(io::stdout().lock(), "{result}")
+}
+
+fn compare_reports(a: &Report, b: &Report, tolerance: f64) -> io::Result<Value> {
+    let incompatible = || io::Error::other("incompatible rounds or observers");
+    if a.rounds == 0 || a.rounds != b.rounds || a.observations.is_empty()
+        || a.observations.len() != b.observations.len() {
+        return Err(incompatible());
+    }
+    let mut seen = HashSet::new();
+    let mut observations = Vec::new();
+    let mut within = true;
+    for x in &a.observations {
+        let y = b.observations.iter().find(|o| o.cell == x.cell).ok_or_else(incompatible)?;
+        if !seen.insert(&x.cell) || x.signal.len() != a.rounds || y.signal.len() != b.rounds {
+            return Err(incompatible());
+        }
+        let mut first = None;
+        let mut count = 0usize;
+        let mut peak = 0.0_f64;
+        for (i, (u, v)) in x.signal.iter().zip(&y.signal).enumerate() {
+            let delta = (u - v).abs();
+            if !delta.is_finite() { return Err(incompatible()); }
+            peak = peak.max(delta);
+            if delta > tolerance {
+                first.get_or_insert(i + 1);
+                count += 1;
+            }
+        }
+        within &= count == 0;
+        observations.push(json!({"cell": x.cell, "max_abs_delta": peak,
+                                 "first_difference": first, "differing_rounds": count}));
+    }
+    Ok(json!({"rounds": a.rounds, "tolerance": tolerance, "within_tolerance": within,
+              "clipped_values": [a.clipped_values, b.clipped_values], "observations": observations}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_excludes_failures_and_honors_clipping_limit() {
+        let query: Selection = serde_json::from_value(json!({
+            "all": [{"cell":"x", "metric":"last", "lower":1, "upper":1}],
+            "max_clipped": 1
+        })).unwrap();
+        let mut row = json!({"status":"completed", "clipped_values":1,
+                            "observations":[{"cell":"x","last":1}]});
+        assert!(query.matches(&row).unwrap());
+        row["clipped_values"] = json!(2);
+        assert!(!query.matches(&row).unwrap());
+        for state in ["failed", "interrupted"] {
+            assert!(!query.matches(&json!({"status":state})).unwrap());
+        }
+    }
+
+    #[test]
+    fn align_by_name_and_reject_partial_comparisons() {
+        let a = Report { rounds: 2, clipped_values: 0, observations: vec![
+            graph::Observation { cell: "x".into(), signal: vec![0., 1.] },
+            graph::Observation { cell: "y".into(), signal: vec![1., 0.] },
+        ] };
+        let mut b = a.clone();
+        b.observations.reverse();
+        assert_eq!(compare_reports(&a, &b, 0.).unwrap()["within_tolerance"], true);
+        b.observations[0].signal[1] = 0.5;
+        assert_eq!(compare_reports(&a, &b, 0.1).unwrap()["observations"][1]["first_difference"], 2);
+        b.observations[0].cell = "x".into();
+        assert!(compare_reports(&a, &b, 0.).is_err());
+        b = a.clone();
+        b.rounds += 1;
+        assert!(compare_reports(&a, &b, 0.).is_err());
+    }
 }
