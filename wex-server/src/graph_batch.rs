@@ -46,14 +46,27 @@ impl GraphTasks {
     }
 
     pub(super) fn batch_active(&self) -> io::Result<bool> {
-        self.batch_path().try_exists()
+        match fs::symlink_metadata(self.batch_path()) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn published_case(&self, id: &str, snapshot: &str) -> io::Result<bool> {
+        let Some(record) = self.load_raw(self.path(id))? else { return Ok(false) };
+        if record.id != id || record.snapshot != snapshot ||
+            !matches!(record.state, State::Completed(_) | State::Failed(_)) {
+            return Err(io::Error::other("unexpected batch result identity or state"));
+        }
+        Ok(true)
     }
 
     // Called only under the directory guard when the engine slot is empty.
     pub(super) fn next_case(&self) -> io::Result<Option<Record>> {
         let Some(batch) = Batch::load(&self.batch_path())? else { return Ok(None) };
         for (id, snapshot) in batch.entries() {
-            if self.path(&id).try_exists()? { continue; }
+            if self.published_case(&id, snapshot)? { continue; }
             return Ok(Some(Record {
                 id, snapshot: snapshot.clone(), engine: engine_for(snapshot).into(),
                 state: State::Queued, checkpoint: None, edits: Vec::new(),
@@ -108,7 +121,7 @@ pub(crate) fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) ->
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "graph runtime busy"));
             }
             for (case, _) in batch.entries() {
-                if tasks.path(&case).try_exists()? {
+                if tasks.load(tasks.path(&case))?.is_some() {
                     return Err(io::Error::new(io::ErrorKind::AlreadyExists, "batch task ID already exists"));
                 }
             }

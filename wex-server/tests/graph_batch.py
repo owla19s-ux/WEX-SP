@@ -95,3 +95,25 @@ with tempfile.TemporaryDirectory(prefix="批次 测试 ") as folder:
     finally:
         engine.kill()
         engine.wait(timeout=3)
+
+# A directory or a damaged record at a reserved result path is not proof of
+# completion. The engine must stop before the next case and keep the queue.
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    call("graph-batch", "scan", body=plan)
+    for damage in ("directory", "bad-json", "wrong-task", "pending"):
+        if damage == "directory":
+            result(1).mkdir()
+        elif damage == "bad-json":
+            result(1).write_text("{")
+        else:
+            snapshot = json.loads((root / ".graph-batch.json").read_bytes())["snapshots"][0]
+            result(1).write_text(json.dumps(dict(id="scan-01" if damage == "pending" else "unrelated", snapshot=snapshot,
+                engine="input-graph/0.1.0", state="Pending" if damage == "pending" else {"Failed":"graph_interrupted"})))
+        call("graph-engine", fail=True)
+        assert (root / ".graph-batch.json").exists() and not result(2).exists()
+        if damage == "directory":
+            result(1).rmdir()
+        else:
+            result(1).unlink()
+    print("PASS damaged batch result path cannot skip a reserved case")

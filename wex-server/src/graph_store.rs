@@ -152,17 +152,22 @@ impl GraphTasks {
         Ok(slot)
     }
 
-    fn load(&self, path: PathBuf) -> io::Result<Option<Record>> {
+    fn load_raw(&self, path: PathBuf) -> io::Result<Option<Record>> {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
             Ok(m) if m.is_file() && m.len() <= 4 * 1024 * 1024 => (),
             _ => return Err(io::Error::other("invalid graph record")),
         }
-        let mut r: Record = serde_json::from_slice(&fs::read(path)?)?;
+        let r: Record = serde_json::from_slice(&fs::read(path)?)?;
         if !valid(&r.id) || r.engine != engine_for(&r.snapshot) {
             return Err(io::Error::other("graph identity mismatch"));
         }
+        Ok(Some(r))
+    }
+
+    fn load(&self, path: PathBuf) -> io::Result<Option<Record>> {
+        let Some(mut r) = self.load_raw(path)? else { return Ok(None) };
         if matches!(r.state, State::Pending) && !self.active.contains(&r.id) {
             r.state = State::Failed("graph_interrupted".into());
         }
