@@ -232,3 +232,58 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     until(lambda: request("race")["status"] == "completed")
     assert request("race/result")["result"] == baseline
     print("PASS simultaneous controls, one accepted step, stale rejection, result parity")
+
+# A paused edit must survive a process death, exactly once, with its original input.
+with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+    root = Path(work)
+    engine = launch("graph-engine", "25")
+    manager = serve()
+    v2 = dict(spec, format="fixed-pulse-v2",
+              parameters=dict(gains=[1] * 100, retain=0, threshold=0))
+    request("race", json.dumps(v2).encode(), 202)
+    until(lambda: request("race").get("controllable"))
+    assert command(origin, "pause", 0) == 202
+    until(lambda: request("race").get("phase") == "paused")
+    frozen = request("race")
+
+    def post(action, body, expected):
+        req = Request(origin + "/demo/v1/graph-tasks/race/" + action,
+                      data=json.dumps(body).encode(), method="POST",
+                      headers={"Origin": origin, "Sec-Fetch-Site": "same-origin",
+                               "X-WEX-Demo": "1", "Content-Type": "application/json"})
+        try:
+            with urlopen(req, timeout=3) as response:
+                assert response.status == expected
+                return json.load(response)
+        except HTTPError as error:
+            assert error.code == expected, error.code
+
+    edit = dict(cell=nodes[-1], gain=-2.5, revision=frozen["revision"])
+    post("gain", dict(edit, cell="unknown"), 400)
+    post("gain", dict(edit, gain=101), 400)
+    changed = post("gain", edit, 200)
+    post("gain", edit, 409)
+    assert changed["edits"] == [dict(edit, before=1, revision=changed["revision"],
+                                    after_round=frozen["round"], source="manager")]
+    stop(engine)
+    engine = launch("graph-engine")
+    until(record("race").exists)
+    assert post("recover", {"target":"recovered"}, 202)["checkpoint_round"] == frozen["round"]
+    until(record("recovered").exists)
+    post("recover", {"target":"recovered"}, 409)
+    report = request("recovered/result")
+    assert report["edits"] == changed["edits"]
+    assert report["result"]["observations"][-1]["signal"] == [0]*99 + [-2.5]
+    stop(manager)
+    with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
+        cli(vault, "graph-archive", work, "trial", "recovered")
+        blob = cli(vault, "graph-export", "trial.recovered")
+        archived = json.loads(blob)
+        assert json.loads(archived["task"]["snapshot"]) == v2
+        assert archived["task"]["edits"] == changed["edits"]
+        archived["task"]["edits"][0]["gain"] = 7
+        assert sp.run([binary, clean, "graph-import"], input=json.dumps(archived).encode(),
+                      capture_output=True, timeout=4).returncode != 0
+        cli(clean, "graph-import", data=blob)
+        assert cli(clean, "graph-export", "trial.recovered") == blob
+    print("PASS paused gain, interrupted recovery, replay and clean archive")

@@ -2,7 +2,7 @@ import {graphClient} from "./graph-client.js";
 const el = id => document.getElementById(id);
 const nodes = Array.from({length:100}, (_, i) => "b" + (1+Math.floor(i/20)) + "c" + (1+i%20));
 const spec = {
-    format:"fixed-pulse-v1", nodes, source:nodes[0], amount:1, route:"copy", rounds:100,
+    format:"fixed-pulse-v2", parameters:{gains:nodes.map(()=>1),retain:0,threshold:0}, nodes, source:nodes[0], amount:1, route:"copy", rounds:100,
     observers:nodes.filter((_, i) => i%20 === 19),
     edges:nodes.slice(1).map((to,i) => ({from:nodes[i],to,weight:1}))
 };
@@ -11,6 +11,8 @@ const names = {queued:"排队中",running:"运行中",pausing:"正在暂停",pau
 let current, timer, busy=false;
 
 function controls(active) {
+    el("apply").disabled=!active || !current?.gain_enabled || !current?.controllable;
+    el("recover").disabled=!active || el("recovery").hidden;
     for (const key of ["pause","step","resume"]) {
         el(key).disabled = !active || !current?.controllable ||
             current.phase !== (key === "pause" ? "running" : "paused");
@@ -18,7 +20,7 @@ function controls(active) {
 }
 async function show(action) {
     if (busy) return;
-    const id=action==="start" || action==="open" ? el("task").value : current.id;
+    let id=action==="start" || action==="open" ? el("task").value : current.id;
     if (!/^[a-z0-9_-]{1,64}$/.test(id)) {
         el("error").textContent="请输入小写字母、数字、下划线或短横线";
         return;
@@ -32,6 +34,14 @@ async function show(action) {
     try {
         if (action==="start") current=await graphClient.submit(id,spec);
         else if (action==="open" || action==="poll") current=await graphClient.status(id);
+        else if (action==="apply") {
+            current=await graphClient.setGain(id,el("cell").value,el("gain").valueAsNumber,current.revision);
+        } else if (action==="recover") {
+            const receipt=await graphClient.recover(id,el("target").value);
+            id=receipt.target;
+            el("task").value=id;
+            current=await graphClient.status(id);
+        }
         else current=await graphClient.control(id,action,current.revision);
         try { localStorage.setItem("lastGraph",id); } catch { /* manual lookup remains available */ }
         const phase=current.phase || current.status;
@@ -40,6 +50,13 @@ async function show(action) {
         el("round").textContent=current.round ? current.round+" / "+current.total : "";
         el("progress").max=current.total || 100;
         el("progress").value=current.round || 0;
+        el("checkpoint").textContent=current.checkpoint_round ? "已保存至第 "+current.checkpoint_round+" 轮" : "";
+        el("recovery").hidden=!(current.error==="graph_interrupted" && current.checkpoint_round);
+        el("changes").replaceChildren(...(current.edits || []).map(edit=>{
+            const li=document.createElement("li");
+            li.textContent=edit.cell+" · 第 "+(edit.after_round+1)+" 轮起 · "+edit.before+" → "+edit.gain+" · "+edit.source;
+            return li;
+        }));
         el("signals").replaceChildren();
         again=current.status==="pending";
         if (phase==="completed") {
@@ -57,7 +74,9 @@ async function show(action) {
     } catch (e) {
         el("error").textContent=e.message;
         again=e.message==="refresh_graph_state";
-        if (!again) {
+        if (action==="recover" || action==="apply") {
+            if (current) controls(true);
+        } else if (!again) {
             current=null;
             el("state").textContent="状态未确认，请重新查看";
             el("state").dataset.phase="unknown";
@@ -65,12 +84,12 @@ async function show(action) {
         }
     } finally {
         busy=false;
-        controls(Boolean(current) && !el("error").textContent);
+        controls(Boolean(current));
         el("start").disabled=el("open").disabled=false;
         if (again) timer=setTimeout(()=>show("poll"),250);
     }
 }
-for (const key of ["start","open","pause","step","resume"]) el(key).onclick=()=>show(key);
+for (const key of ["start","open","pause","step","resume","apply","recover"]) el(key).onclick=()=>show(key);
 let last;
 try { last=localStorage.getItem("lastGraph"); } catch { /* storage disabled */ }
 if (last) { el("task").value=last; show("open"); }

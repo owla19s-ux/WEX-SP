@@ -126,6 +126,26 @@ pub fn run_from(
     saved: Option<Checkpoint>,
     mut after: impl FnMut(usize, &[f64], &Report),
 ) -> Result<Report, Error> {
+    run_edited(config, saved, &mut Vec::new(), |n, v, r, _| after(n, v, r))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GainEdit {
+    pub cell: String,
+    pub after_round: usize,
+    pub before: f64,
+    pub gain: f64,
+    pub revision: u64,
+    pub source: String,
+}
+
+pub fn run_edited(
+    config: &str,
+    saved: Option<Checkpoint>,
+    edits: &mut Vec<GainEdit>,
+    mut after: impl FnMut(usize, &[f64], &Report, &mut Vec<GainEdit>),
+) -> Result<Report, Error> {
     if config.len() > MAX_CONFIG_BYTES {
         return Err(Error::Invalid("specification is too large"));
     }
@@ -141,7 +161,7 @@ pub fn run_from(
         return Err(Error::Invalid("pulse amount outside supported bounds"));
     }
 
-    let (gains, retain, threshold) = match (format, parameters) {
+    let (mut gains, retain, threshold) = match (format, parameters) {
         (Format::FixedPulseV1, None) => (vec![1.0; nodes.len()], 0.0, 0.0),
         (Format::FixedPulseV2, Some(p)) if p.gains.len() == nodes.len()
             && p.gains.iter().all(|g| (-100.0..=100.0).contains(g))
@@ -211,7 +231,24 @@ pub fn run_from(
         (0, vec![0.0; nodes.len()])
     };
     let mut next = vec![0.0; nodes.len()];
-    for round in start..rounds {
+    let mut cursor = 0;
+    for round in start..=rounds {
+        while let Some(edit) = edits.get(cursor) {
+            if edit.after_round > round { break; }
+            let i = node(&edit.cell)?;
+            if !matches!(format, Format::FixedPulseV2) || edit.after_round == 0 || edit.after_round >= rounds
+                || edit.revision == 0 || edit.before != gains[i]
+                || !(-100.0..=100.0).contains(&edit.gain)
+                || !matches!(edit.source.as_str(), "engine-page" | "manager")
+                || (cursor > 0 && (edits[cursor-1].after_round > edit.after_round
+                    || edits[cursor-1].revision >= edit.revision))
+            {
+                return Err(Error::Invalid("invalid gain history"));
+            }
+            gains[i] = edit.gain;
+            cursor += 1;
+        }
+        if round == rounds { break; }
         next.fill(0.0);
         if round == 0 { next[from] = amount; }
         for &(i, j, weight) in &adjacency {
@@ -232,8 +269,9 @@ pub fn run_from(
             observer.signal.push(next[i]);
         }
         std::mem::swap(&mut prev, &mut next);
-        after(round + 1, &prev, &report);
+        after(round + 1, &prev, &report, edits);
     }
+    if cursor != edits.len() { return Err(Error::Invalid("unapplied gain change")); }
     Ok(report)
 }
 

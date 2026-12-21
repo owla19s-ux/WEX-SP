@@ -37,6 +37,8 @@ pub(super) struct Record {
     pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<Saved>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<graph::GainEdit>,
 
 }
 
@@ -146,6 +148,7 @@ impl GraphTasks {
             engine: ENGINE.into(),
             state: State::Pending,
             checkpoint: None,
+            edits: Vec::new(),
         };
         if self.external {
             if self.load(self.slot())?.is_some() {
@@ -207,7 +210,9 @@ impl Archive {
         let State::Completed(report) = &r.state else {
             return Err(invalid());
         };
-        if &graph::run(&r.snapshot).map_err(|_| invalid())? != report {
+        if r.edits.len() > 256 || &graph::run_edited(
+            &r.snapshot, None, &mut r.edits.clone(), |_, _, _, _| {}
+        ).map_err(|_| invalid())? != report {
             return Err(invalid());
         }
         Ok(format!("{}.{}", self.project, r.id))
@@ -318,8 +323,12 @@ pub(super) struct Saved {
 }
 
 // Accidental corruption detection in a trusted local directory, not authentication.
-fn checksum(id: &str, snapshot: &str, frame: &graph::Checkpoint) -> io::Result<u64> {
-    let bytes = serde_json::to_vec(&("pulse-checkpoint-v1", ENGINE, id, snapshot, frame))?;
+fn checksum(id: &str, snapshot: &str, edits: &[graph::GainEdit], frame: &graph::Checkpoint) -> io::Result<u64> {
+    let bytes = if edits.is_empty() {
+        serde_json::to_vec(&("pulse-checkpoint-v1", ENGINE, id, snapshot, frame))?
+    } else {
+        serde_json::to_vec(&("pulse-checkpoint-edited-v1", ENGINE, id, snapshot, edits, frame))?
+    };
     Ok(bytes.iter().fold(0xcbf29ce484222325u64, |hash, b| {
         (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3)
     }))
@@ -327,14 +336,14 @@ fn checksum(id: &str, snapshot: &str, frame: &graph::Checkpoint) -> io::Result<u
 
 impl Record {
     fn save_frame(&mut self, frame: graph::Checkpoint) -> io::Result<()> {
-        let checksum = checksum(&self.id, &self.snapshot, &frame)?;
+        let checksum = checksum(&self.id, &self.snapshot, &self.edits, &frame)?;
         self.checkpoint = Some(Saved { frame, checksum });
         Ok(())
     }
 
     fn check_frame(&self) -> io::Result<()> {
         if let Some(saved) = &self.checkpoint {
-            if checksum(&self.id, &self.snapshot, &saved.frame)? != saved.checksum {
+            if checksum(&self.id, &self.snapshot, &self.edits, &saved.frame)? != saved.checksum {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid graph checkpoint"));
             }
         }

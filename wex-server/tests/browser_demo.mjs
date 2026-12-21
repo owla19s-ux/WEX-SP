@@ -235,6 +235,9 @@ try {
     assert.equal(info.round,paused);
     const control = action=>fetch(manager+task+"/control",{method:"POST",headers,body:JSON.stringify({action,revision:info.revision})});
     assert.equal((await control("edit")).status,400);
+    await click("apply");
+    await retry(()=>evalPage('document.querySelectorAll("#changes li").length===1'), "gain recorded");
+    assert.equal((await control("resume")).status,409);
     await click("step");
     await retry(()=>evalPage('document.querySelector("#state").dataset.phase==="paused" && document.querySelector("progress").value==='+ (paused+1)), "single step");
     assert.equal((await control("resume")).status,409);
@@ -244,6 +247,10 @@ try {
     await retry(()=>evalPage('document.querySelectorAll("#signals li").length===5'),"graph report");
     assert.deepEqual(await evalPage('Array.from(document.querySelectorAll("#signals li"),li=>li.textContent.split(" · ")[1])'),["20","40","60","80","100"]);
     assert.equal((await (await fetch(manager+task+"/result",{headers})).json()).result.rounds,100);
+    const edited = await (await fetch(manager+task+"/result",{headers})).json();
+    assert.equal(edited.result.observations[4].signal[99],2);
+    assert.equal(edited.edits[0].after_round,paused);
+    assert.equal(edited.edits[0].source,"engine-page");
     console.log("Direct engine page, reconnect, pause, one step, stale management revision and completion passed");
 } finally {
     ws?.close();

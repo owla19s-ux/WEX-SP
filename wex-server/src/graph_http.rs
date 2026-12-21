@@ -45,6 +45,11 @@ fn response(r: &Record, result: bool, mut code: Code) -> Reply {
         }
         _ => (),
     }
+    if !r.edits.is_empty() { value["edits"] = json!(&r.edits); }
+    if matches!(r.state, Phase::Running { mode: disk::Mode::Paused, .. }) {
+        value["gain_enabled"] = json!(serde_json::from_str::<serde_json::Value>(&r.snapshot)
+            .is_ok_and(|spec| spec["format"] == "fixed-pulse-v2"));
+    }
     if let Some(saved) = &r.checkpoint {
         value["checkpoint_round"] = json!(saved.frame.round);
     }
@@ -175,4 +180,41 @@ pub(super) async fn control(
     })
     .await
     .unwrap_or_else(|_| unavailable())
+}
+
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Gain { cell: String, gain: f64, revision: u64 }
+
+pub(super) async fn gain(State(api): State<Api>, Path(id): Path<String>, Json(cmd): Json<Gain>) -> Reply {
+    if !valid_id(&id) { return fault(Code::BAD_REQUEST, "invalid_task_id"); }
+    tokio::task::spawn_blocking(move || {
+        let source = if api.store.is_some() { "manager" } else { "engine-page" };
+        let Ok(tasks) = api.graphs.lock() else { return unavailable() };
+        match tasks.set_gain(&id, cmd.revision, cmd.cell, cmd.gain, source) {
+            Ok(r) => response(&r, false, Code::OK),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => fault(Code::CONFLICT,"refresh_graph_state"),
+            Err(e) if e.kind() == ErrorKind::InvalidData => fault(Code::BAD_REQUEST,"invalid_gain_edit"),
+            Err(_) => unavailable(),
+        }
+    }).await.unwrap_or_else(|_| unavailable())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Recovery { target: String }
+
+pub(super) async fn recover(State(api): State<Api>, Path(id): Path<String>, Json(cmd): Json<Recovery>) -> Reply {
+    if !valid_id(&id) || !valid_id(&cmd.target) || id == cmd.target {
+        return fault(Code::BAD_REQUEST, "invalid_recovery_id");
+    }
+    tokio::task::spawn_blocking(move || {
+        let Ok(tasks) = api.graphs.lock() else { return unavailable() };
+        if !tasks.external { return fault(Code::CONFLICT,"independent_engine_required"); }
+        match tasks.recover_as(&id, &cmd.target) {
+            Ok(round) => (Code::ACCEPTED, Json(json!({"id":id, "target":cmd.target, "checkpoint_round":round}))),
+            Err(_) => fault(Code::CONFLICT, "recovery_unavailable"),
+        }
+    }).await.unwrap_or_else(|_| unavailable())
 }

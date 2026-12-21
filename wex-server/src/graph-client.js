@@ -57,6 +57,14 @@ export const graphClient = Object.freeze({
     submit: (id, input) => request(id, "", "PUT", pulseSnapshot(input)),
     status: id => request(id),
     result: id => request(id, "/result"),
+    setGain(id, cell, gain, revision) {
+        check(Number.isFinite(gain) && Math.abs(gain) <= 100, "invalid_gain");
+        return request(id, "/gain", "POST", {cell, gain, revision});
+    },
+    recover(id, target) {
+        check(target !== id && /^[a-z0-9_-]{1,64}$/.test(target), "invalid_recovery_id");
+        return request(id, "/recover", "POST", {target});
+    },
     control(id, action, revision) {
         check(["pause","step","resume"].includes(action), "unsupported_control");
         check(Number.isSafeInteger(revision) && revision >= 0, "invalid_revision");

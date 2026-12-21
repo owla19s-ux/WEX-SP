@@ -11,6 +11,15 @@
 <progress id="progress" max="100" value="0"></progress> <output id="round"></output>
 <p><button id="pause" disabled>暂停</button> <button id="step" disabled>单步</button>
 <button id="resume" disabled>继续</button></p>
+<p id="checkpoint"></p>
+<fieldset><legend>暂停后调整本次实验</legend>
+<label>格子编号 <input id="cell" value="b5c20" maxlength="48" size="10"></label>
+<label>下一轮增益 <input id="gain" type="number" value="2" min="-100" max="100" step="any"></label>
+<button id="apply" disabled>应用增益</button>
+<ol id="changes"></ol></fieldset>
+<fieldset id="recovery" hidden><legend>从检查点继续，保留原任务</legend>
+<label>新任务编号 <input id="target" maxlength="64"></label>
+<button id="recover" disabled>创建续算任务</button></fieldset>
 <p role="alert" id="error"></p>
 <h2>各板末格收到脉冲的轮次</h2>
 <ol id="signals"></ol>

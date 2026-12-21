@@ -241,6 +241,8 @@ fn graph_routes()->Router<Api>{
             .route("/demo/v1/graph-tasks/{id}", get(graph_http::status).put(graph_http::submit))
             .route("/demo/v1/graph-tasks/{id}/result", get(graph_http::result))
             .route("/demo/v1/graph-tasks/{id}/control", post(graph_http::control))
+            .route("/demo/v1/graph-tasks/{id}/gain", post(graph_http::gain))
+            .route("/demo/v1/graph-tasks/{id}/recover", post(graph_http::recover))
             .layer(DefaultBodyLimit::max(wex_sp_parity::graph::MAX_CONFIG_BYTES))
 }
 

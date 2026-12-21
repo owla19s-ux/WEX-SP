@@ -76,7 +76,7 @@ impl GraphTasks {
                 job.state = State::Running {
                     round: job.checkpoint.as_ref().map_or(0, |c| c.frame.round),
                     total: job.checkpoint.as_ref().map_or(0, |c| c.frame.report.rounds),
-                    revision: 0,
+                    revision: job.edits.last().map_or(0, |e| e.revision),
                     mode: Mode::Batch,
                 };
                 self.write_to(&job, self.slot())?;
@@ -137,13 +137,14 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
             let snapshot = job.snapshot.clone();
             let mut error = None;
             let saved = job.checkpoint.take().map(|s| s.frame);
-            let result = graph::run_from(&snapshot, saved, |round, values, report| {
+            let mut history = job.edits.clone();
+            let result = graph::run_edited(&snapshot, saved, &mut history, |round, values, report, changes| {
                 let total = report.rounds;
                 if error.is_some() {
                     return;
                 }
                 if ms > 0 {
-                    error = tasks.boundary(&job.id, round, report, values, ms).err();
+                    error = tasks.boundary(&job.id, round, report, values, ms, changes).err();
                 } else if round == 1 || round % 100 == 0 {
                     job.state = State::Running {
                         round,
@@ -163,6 +164,7 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
             if let Some(e) = error {
                 return Err(e);
             }
+            job.edits = history;
             job.checkpoint = None;
             job.state = match result {
                 Ok(report) => State::Completed(report),
@@ -268,7 +270,7 @@ impl GraphTasks {
         Ok(r)
     }
 
-    fn boundary(&self, id: &str, round: usize, report: &Report, values: &[f64], ms: u64) -> io::Result<()> {
+    fn boundary(&self, id: &str, round: usize, report: &Report, values: &[f64], ms: u64, changes: &mut Vec<graph::GainEdit>) -> io::Result<()> {
         let total = report.rounds;
         let deadline = std::time::Instant::now() + Duration::from_millis(ms);
         loop {
@@ -309,6 +311,7 @@ impl GraphTasks {
                     self.write_to(&r, self.slot())?;
                 }
                 if leave {
+                    if changes.len() != r.edits.len() { *changes = r.edits; }
                     return Ok(());
                 }
             }
@@ -325,6 +328,14 @@ pub(crate) fn recover(dir: &str, source: &str, target: &str) -> io::Result<()> {
         return Err(io::Error::other("invalid recovery request"));
     }
     let tasks = GraphTasks::open(Path::new(dir))?;
+    let round = tasks.recover_as(source, target)?;
+    println!("queued id={target} source={source} checkpoint={round}");
+    Ok(())
+}
+
+impl GraphTasks {
+    pub(crate) fn recover_as(&self, source: &str, target: &str) -> io::Result<usize> {
+    let tasks = self;
     let _guard = tasks.guard()?;
     if tasks.load(tasks.slot())?.is_some() {
         return Err(io::Error::other("slot occupied; start engine to finalize interrupted work first"));
@@ -342,6 +353,36 @@ pub(crate) fn recover(dir: &str, source: &str, target: &str) -> io::Result<()> {
     job.state = State::Queued;
     job.save_frame(saved.frame)?;
     tasks.write_to(&job, tasks.slot())?;
-    println!("queued id={target} source={source} checkpoint={round}");
-    Ok(())
+    Ok(round)
+    }
+}
+
+
+impl GraphTasks {
+    pub(crate) fn set_gain(&self, id: &str, expected: u64, cell: String,
+                          gain: f64, source: &str) -> io::Result<Record> {
+        let _guard = self.guard()?;
+        let conflict = || io::Error::from(io::ErrorKind::AlreadyExists);
+        if !self.external || !self.online()? { return Err(conflict()); }
+        let mut job = self.load(self.slot())?.filter(|r| r.id == id).ok_or_else(conflict)?;
+        job.check_frame()?;
+        let State::Running { mode: Mode::Paused, revision, round, total } = &mut job.state
+            else { return Err(conflict()); };
+        if expected != *revision || *round >= *total { return Err(conflict()); }
+        let spec: serde_json::Value = serde_json::from_str(&job.snapshot)?;
+        if spec["format"] != "fixed-pulse-v2" || !(-100.0..=100.0).contains(&gain)
+            || job.edits.len() >= 256 { return Err(invalid()); }
+        let i = spec["nodes"].as_array().and_then(|a| a.iter().position(|v| v.as_str() == Some(cell.as_str())))
+            .ok_or_else(invalid)?;
+        let initial = spec["parameters"]["gains"][i].as_f64().ok_or_else(invalid)?;
+        let before = job.edits.iter().rev().find(|e| e.cell == cell).map_or(initial, |e| e.gain);
+        let frame = job.checkpoint.take().filter(|s| s.frame.round == *round).ok_or_else(invalid)?.frame;
+        *revision = revision.checked_add(1).ok_or_else(invalid)?;
+        job.edits.push(graph::GainEdit {
+            cell, gain, before, after_round: *round, revision: *revision, source: source.to_owned(),
+        });
+        job.save_frame(frame)?;
+        self.write_to(&job, self.slot())?;
+        Ok(job)
+    }
 }

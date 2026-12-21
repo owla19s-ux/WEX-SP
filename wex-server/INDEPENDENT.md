@@ -18,7 +18,7 @@ is pending with phase queued or running. Running progress and checkpoint_round a
 fixed-pulse report. The server receives one terminal notice per task in
 .graph-received, including notices left in .graph-outbox while offline.
 
-Without the server, enqueue a normalized fixed-pulse-v1 job with
+Without the server, enqueue a normalized fixed-pulse-v1 or fixed-pulse-v2 job with
 
     target/debug/wex-sp-parity "$RUN" graph-submit trial < pulse.json
 
@@ -72,7 +72,7 @@ demo controls, store the current task or resubmit on page load.
     const status = await graphClient.status(id);
 
 Map the supported model explicitly before submission. Reject unsupported
-mechanisms before conversion. The snapshot builder checks fixed-pulse-v1
+mechanisms before conversion. The snapshot builder checks both pulse formats and their
 fields and references, copies arrays and edges, and preserves edge order.
 It cannot detect semantics already discarded by a caller. Keep the ID and
 snapshot together for retries. Use status on reconnect. Only after confirmed
@@ -105,3 +105,27 @@ The state, observation prefix and cumulative clip count are committed with
 the slot. A local checksum detects accidental changes, not malicious files.
 Old tasks without a checkpoint cannot be continued. The completed report
 does not carry the checkpoint and remains compatible with manual archive.
+
+## Parameterized runs
+
+Use fixed-pulse-v2 with the same topology and a required parameters object.
+The gains array follows node order, one finite number in [-100,100] per
+node. Scalar retain is in [0,1] and threshold in [0,1e9]. Each round
+multiplies incoming signal by gain, adds retain times the prior value,
+clips to +/-1e9 and zeros absolute values strictly below threshold.
+V1 inputs remain strict and do not accept parameters.
+
+After confirmed pause, graphClient.setGain(id, cell, gain, revision)
+changes a V2 task only. The /gain action commits the edit and checkpoint
+together. A new revision is returned, stale edits fail with 409. The next
+round uses the new gain. Up to 256 changes are recorded with old/new gain,
+cell ID, completed round, revision and endpoint (not a user identity).
+The original submission stays immutable. Archive verification replays the
+history and compares the result. The prototype page now submits V2 jobs.
+Choose a fresh ID if an older V1 demo already used the same name.
+
+When an engine exits, restart it and look up the old ID. The direct page
+offers explicit recovery under a new ID for interrupted jobs with a saved
+checkpoint. The /recover action accepts a target ID and queues continuation.
+Wait for engine startup to finalize the interruption. Use the new ID to
+check status. No automatic continuation or mutation of the source occurs.
