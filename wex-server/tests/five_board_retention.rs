@@ -24,15 +24,7 @@ fn five_board_retention_matches_every_round_and_every_restart_boundary() {
         [0.0, 0.0, 0.0, 0.0, 0.337890625, 2.7265625, 10.1015625, 23.484375, 38.0625, 43.875],
         [0.0, 0.0, 0.0, 0.0, 0.0, 1.701171875, 7.77734375, 21.84375, 42.515625, 60.0],
     ];
-    let nodes: Vec<_> = (0..10).map(|i| format!("board{}_cell{}", i / 2, i % 2)).collect();
-    let edges: Vec<_> = nodes.windows(2).map(|pair| json!({
-        "from":pair[0], "to":pair[1], "weight":1
-    })).collect();
-    let config = json!({
-        "format":"fixed-pulse-v2", "nodes":nodes, "edges":edges,
-        "source":nodes[0], "route":"split", "amount":1, "rounds":15,
-        "observers":nodes, "parameters":{"retain":0.5, "threshold":0.25, "gains":vec![1;10]}
-    }).to_string();
+    let (nodes, config) = chain(1.0, 0.5, 0.25);
     let mut frames = Vec::new();
     let full = run_from(&config, None, |round, values, report| {
         assert_eq!(values, &expected[round-1][..], "round {round}");
@@ -57,5 +49,43 @@ fn five_board_retention_matches_every_round_and_every_restart_boundary() {
         }).unwrap();
         assert_eq!(last, expected.len());
         assert_eq!(resumed, full);
+    }
+}
+
+fn chain(gain: f64, retain: f64, threshold: f64) -> (Vec<String>, String) {
+    let nodes: Vec<_> = (0..10).map(|i| format!("board{}_cell{}", i / 2, i % 2)).collect();
+    let edges: Vec<_> = nodes.windows(2).map(|pair| json!({
+        "from":pair[0], "to":pair[1], "weight":1
+    })).collect();
+    let config = json!({
+        "format":"fixed-pulse-v2", "nodes":nodes, "edges":edges,
+        "source":nodes[0], "route":"split", "amount":1, "rounds":15,
+        "observers":nodes, "parameters":{"retain":retain, "threshold":threshold, "gains":vec![gain;10]}
+    }).to_string();
+    (nodes, config)
+}
+
+#[test]
+fn signed_gain_and_threshold_matrix_matches_every_observer() {
+    for gain in [-1.0, 0.0, 0.5, 1.0, 2.0] {
+        for retain in [0.0, 0.5, 1.0] {
+            for threshold in [0.0, 0.25, 1.0] {
+                let (_, config) = chain(gain, retain, threshold);
+                let report = wex_sp_parity::graph::run(&config).unwrap();
+                assert_eq!(report.observations.len(), 10);
+                assert_eq!(report.clipped_values, 0);
+                let mut cells = [0.0_f64; 10];
+                for t in 0..15 {
+                    // Reverse order keeps the upstream cell at its old value.
+                    for i in (0..10).rev() {
+                        let source = if i > 0 { cells[i-1] } else if t == 0 { 1.0 } else { 0.0 };
+                        let v = retain * cells[i] + gain * source;
+                        cells[i] = if v.abs() < threshold { 0.0 } else { v };
+                        assert_eq!(report.observations[i].signal[t], cells[i],
+                            "gain={gain} retain={retain} threshold={threshold} cell={i} round={}", t+1);
+                    }
+                }
+            }
+        }
     }
 }
