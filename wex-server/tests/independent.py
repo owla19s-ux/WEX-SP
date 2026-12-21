@@ -9,6 +9,11 @@ import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
+# Linux path compatibility only. Exercise every process and archive handoff.
+def pc_directory(role):
+    return tempfile.TemporaryDirectory(prefix=f"格子 实验 {role} ")
+
+
 binary = sys.argv[1]
 nodes = [f"board{b}cell{i}" for b in range(5) for i in range(20)]
 spec = dict(format="fixed-pulse-v1", nodes=nodes, source=nodes[0],
@@ -33,7 +38,7 @@ def stop(proc):
     proc.wait(timeout=3)
 
 
-with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as stack:
+with pc_directory("work") as work, ExitStack() as stack:
     root = Path(work)
     slot = root / ".graph-slot.json"
     out = root / ".graph-outbox"
@@ -106,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as sta
 
     # Detach management and archive the immutable result with the engine alive.
     stop(server)
-    with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
+    with pc_directory("vault") as vault, pc_directory("clean") as clean:
         def cli(folder, *args, data=None):
             return sp.run([binary, folder, *args], input=data, capture_output=True,
                           timeout=4, check=True).stdout
@@ -162,7 +167,7 @@ with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as sta
     reject_recovery("lost", "continued")
     until((inbox / "continued").exists)
     stop(server)
-    with tempfile.TemporaryDirectory() as vault:
+    with pc_directory("vault") as vault:
         cli(vault, "graph-archive", work, "trial", "continued")
         archive = json.loads(cli(vault, "graph-export", "trial.continued"))
         assert archive["task"]["state"]["Completed"] == baseline
@@ -172,14 +177,14 @@ with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as sta
 # Race independent browser-facing and management processes at one revision.
 from concurrent.futures import ThreadPoolExecutor
 
-with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+with pc_directory("work") as work, ExitStack() as stack:
     engine = launch("graph-web", "25")
     direct = engine.stdout.readline().strip().split(" ", 1)[1]
     origin = direct
     request("dual", payload, 202)
     until(lambda: request("dual").get("controllable"))
     def reject_archive(task):
-        with tempfile.TemporaryDirectory() as vault:
+        with pc_directory("vault") as vault:
             attempt = sp.run([binary, vault, "graph-archive", work, "trial", task],
                              capture_output=True, timeout=4)
             assert attempt.returncode != 0 and not list(Path(vault).glob("*.json"))
@@ -188,7 +193,7 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     # No management process has opened this runtime yet.
     until(lambda: request("dual")["status"] == "completed")
     assert not (Path(work) / ".store.lock").exists()
-    with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
+    with pc_directory("vault") as vault, pc_directory("clean") as clean:
         before = {p.name: p.read_bytes() for p in Path(work).iterdir() if p.is_file()}
         cli(vault, "graph-archive", work, "trial", "dual")
         blob = cli(vault, "graph-export", "trial.dual")
@@ -234,7 +239,7 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     print("PASS simultaneous controls, one accepted step, stale rejection, result parity")
 
 # A paused edit must survive a process death, exactly once, with its original input.
-with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+with pc_directory("work") as work, ExitStack() as stack:
     root = Path(work)
     engine = launch("graph-engine", "25")
     manager = serve()
@@ -313,7 +318,7 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     assert report["edits"] == latest["edits"]
     assert report["result"]["observations"][-1]["signal"] == [0]*99 + [-4]
     stop(manager)
-    with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
+    with pc_directory("vault") as vault, pc_directory("clean") as clean:
         cli(vault, "graph-archive", work, "trial", "recovered")
         blob = cli(vault, "graph-export", "trial.recovered")
         archived = json.loads(blob)
@@ -339,7 +344,7 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
         # Prove the competing V1 archive is independently valid under this key.
         competing = json.loads(exported)
         competing["task"]["id"] = "recovered"
-        with tempfile.TemporaryDirectory() as other:
+        with pc_directory("other") as other:
             cli(other, "graph-import", data=json.dumps(competing).encode())
             rival = cli(other, "graph-export", "trial.recovered")
         assert rival != blob
