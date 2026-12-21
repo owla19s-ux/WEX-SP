@@ -87,7 +87,35 @@ def check(binary):
                         assert request("PUT", base + "blocked", full)[0] == 202
                     finally:
                         restarted.terminate()
-                print("PASS graph HTTP: traces, origin, concurrency, restart, orphan, disk error")
+                with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
+                    def cli(directory, *args, data=None, ok=True):
+                        proc = subprocess.run([binary, directory, *args], input=data,
+                                              capture_output=True, timeout=5)
+                        assert (proc.returncode == 0) == ok, (args, proc.stderr)
+                        return proc.stdout
+
+                    for task in ("invalid", "orphan", "absent"):
+                        cli(vault, "graph-archive", work, "lab", task, ok=False)
+                    cli(work, "graph-archive", work, "lab", "closed", ok=False)
+                    for _ in range(2):
+                        assert cli(vault, "graph-archive", work, "lab", "closed") == b"archived id=lab.closed\n"
+                    blob = cli(vault, "graph-export", "lab.closed")
+                    archive = json.loads(blob)
+                    record = archive["task"]
+                    assert json.loads(record["snapshot"]) == full
+                    assert record["state"]["Completed"] == expected_result[1]["result"]
+                    record["state"]["Completed"]["rounds"] += 1
+                    cli(clean, "graph-import", data=json.dumps(archive).encode(), ok=False)
+                    assert not list(Path(clean).glob("*.json"))
+                    for _ in range(2):
+                        cli(clean, "graph-import", data=blob)
+                    cli(vault, "graph-archive", work, "lab", "cut")
+                    conflict = json.loads(cli(vault, "graph-export", "lab.cut"))
+                    conflict["task"]["id"] = "closed"
+                    cli(clean, "graph-import", data=json.dumps(conflict).encode(), ok=False)
+                    assert cli(clean, "graph-export", "lab.closed") == blob
+                    assert not list(Path(clean).glob("graph-v1-*"))
+                print("PASS graph HTTP: traces, origin, concurrency, restart, orphan, disk error, archive and restore")
             finally:
                 server.terminate()
 

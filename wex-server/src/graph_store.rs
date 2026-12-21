@@ -107,3 +107,124 @@ impl GraphTasks {
         self.commit(&r)
     }
 }
+
+// Manual, offline only. Restoring a report never submits a runtime job.
+use io::Read;
+use wex_sp_parity::{
+    graph,
+    tasks::Store,
+    vault::{disjoint_dirs, Vault},
+};
+const SCHEMA: &str = "graph-archive-v1";
+const LIMIT: u64 = 4 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    schema: String,
+    project: String,
+    task: Record,
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid graph archive")
+}
+
+fn valid(id: &str) -> bool {
+    crate::http::valid_id(id)
+}
+
+impl Archive {
+    fn key(&self) -> io::Result<String> {
+        let r = &self.task;
+        if self.schema != SCHEMA || !valid(&self.project) || !valid(&r.id) || r.engine != ENGINE {
+            return Err(invalid());
+        }
+        let State::Completed(report) = &r.state else {
+            return Err(invalid());
+        };
+        if &graph::run(&r.snapshot).map_err(|_| invalid())? != report {
+            return Err(invalid());
+        }
+        Ok(format!("{}.{}", self.project, r.id))
+    }
+    fn decode(input: impl Read) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        input.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(invalid());
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    fn save(self, root: &Path) -> io::Result<()> {
+        let key = self.key()?;
+        let bytes = serde_json::to_vec(&self)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(invalid());
+        }
+        let _lock = Vault::open(root)?;
+        let dest = root.join(format!("graph.{key}.json"));
+        match fs::symlink_metadata(&dest) {
+            Ok(m) if m.is_file() && m.len() == bytes.len() as u64 && fs::read(&dest)? == bytes => {
+                ()
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "graph archive conflict",
+                ))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let tmp = root.join(".graph-archive.tmp");
+                match fs::remove_file(&tmp) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => (),
+                }
+                let mut file = File::create_new(&tmp)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                drop(file);
+                fs::rename(tmp, dest)?;
+            }
+            Err(e) => return Err(e),
+        }
+        File::open(root)?.sync_all()?;
+        println!("archived id={key}");
+        Ok(())
+    }
+}
+
+pub(crate) fn archive(runtime: &str, vault: &str, project: &str, id: &str) -> io::Result<()> {
+    if !valid(id) || !valid(project) {
+        return Err(invalid());
+    }
+    let (runtime, vault) = disjoint_dirs(runtime, vault)?;
+    let _lock = Store::open_existing(&runtime)?;
+    let task = GraphTasks::open(&runtime)?.read(id)?.ok_or_else(invalid)?;
+    Archive {
+        schema: SCHEMA.into(),
+        project: project.into(),
+        task,
+    }
+    .save(&vault)
+}
+pub(crate) fn import(vault: &str) -> io::Result<()> {
+    Archive::decode(io::stdin().lock())?.save(Path::new(vault))
+}
+pub(crate) fn export(vault: &str, key: &str) -> io::Result<()> {
+    let (project, id) = key.split_once('.').ok_or_else(invalid)?;
+    if !valid(project) || !valid(id) {
+        return Err(invalid());
+    }
+    let _lock = Vault::open(vault)?;
+    let path = Path::new(vault).join(format!("graph.{key}.json"));
+    if !fs::symlink_metadata(&path)?.is_file() {
+        return Err(invalid());
+    }
+    let archive = Archive::decode(File::open(path)?)?;
+    if archive.key()? != key {
+        return Err(invalid());
+    }
+    println!("{}", serde_json::to_string(&archive)?);
+    Ok(())
+}

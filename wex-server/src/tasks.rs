@@ -64,7 +64,7 @@ impl Store {
         Self::open_lock(root, true)
     }
 
-    pub(crate) fn open_existing(root: impl AsRef<Path>) -> io::Result<Self> {
+    pub fn open_existing(root: impl AsRef<Path>) -> io::Result<Self> {
         Self::open_lock(root, false)
     }
 

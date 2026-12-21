@@ -1,6 +1,5 @@
 //! Loopback graph jobs. The request can disconnect after the blocking operation starts.
-#[path = "graph_store.rs"]
-mod disk;
+use crate::graph_store as disk;
 use super::{fault, valid_id, Api, Reply};
 use axum::{
     body::Bytes,

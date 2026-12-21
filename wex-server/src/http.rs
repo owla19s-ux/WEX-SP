@@ -129,7 +129,7 @@ async fn demo_script() -> ([(axum::http::HeaderName, &'static str); 1], &'static
     ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("demo.js"))
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
