@@ -1,4 +1,4 @@
-mod graph_store;
+use wex_runtime::graph_store;
 mod http;
 
 use std::io;
@@ -7,7 +7,7 @@ use std::path::Path;
 use wex_sp_parity::tasks::{Store, Task};
 use wex_sp_parity::vault::{archive_completed, Vault};
 
-const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT [VAULT_DIR]]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import\n       wex-sp-parity VAULT_DIR graph-archive RUNTIME_DIR PROJECT TASK_ID | graph-export ARCHIVE_ID | graph-import\n       wex-sp-parity STORE_DIR graph-engine [ROUND_MS] | graph-web ROUND_MS | graph-batch ID | graph-batch-status ID | graph-submit ID | graph-recover SOURCE NEW_ID | serve-engine PORT";
+const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT [VAULT_DIR]]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import\n       wex-sp-parity VAULT_DIR graph-archive RUNTIME_DIR PROJECT TASK_ID | graph-export ARCHIVE_ID | graph-import\n       wex-sp-parity STORE_DIR graph-engine [ROUND_MS] | graph-web ROUND_MS | graph-batch ID | graph-batch-status ID | graph-submit ID | graph-result ID | graph-recover SOURCE NEW_ID | serve-engine PORT";
 
 fn print_task(task: Task) {
     let receipt = task.receipt();
@@ -24,27 +24,11 @@ fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     match args.as_slice() {
-        [dir, op, id] if op == "graph-batch" || op == "graph-batch-status" =>
-            return graph_store::batch_command(dir, id, op == "graph-batch-status"),
-        [dir, op, source, target] if op == "graph-recover" =>
-            return graph_store::recover(dir, source, target),
         [dir, op, ms] if op == "graph-web" =>
-            return graph_store::run_mode(dir, ms.parse().map_err(|_| invalid())?, true),
+            return graph_store::run_mode(dir, ms.parse().map_err(|_| invalid())?, Some(http::engine_page)),
         [dir, op, port] if op == "serve-engine" =>
             return http::serve_mode(Path::new(dir), port.parse().map_err(|_| invalid())?, None, true),
-        [dir, op, id] if op == "graph-submit" => return graph_store::enqueue(dir, id),
-        [dir, op] if op == "graph-engine" => return graph_store::run_engine(dir, 0),
-        [dir, op, ms] if op == "graph-engine" =>
-            return graph_store::run_engine(dir, ms.parse().map_err(|_| invalid())?),
-        [vault, op, runtime, project, id] if op == "graph-archive" => {
-            return graph_store::archive(runtime, vault, project, id);
-        }
-        [vault, op, id] if op == "graph-export" => {
-            return graph_store::export(vault, id);
-        }
-        [vault, op] if op == "graph-import" => {
-            return graph_store::import(vault);
-        }
+        [_, op, ..] if op.starts_with("graph-") => return wex_runtime::command(&args),
         [vault, op, runtime, project, id] if op == "archive" => {
             let record = archive_completed(runtime, vault, project, id)?;
             println!("archived id={}", record.id());

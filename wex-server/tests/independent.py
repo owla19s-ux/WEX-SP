@@ -18,6 +18,9 @@ def pc_directory(role):
 
 
 binary = sys.argv[1]
+# CI builds the standalone runtime from this checkout. Package-only runs
+# exercise the same commands through the service compatibility entry point.
+runtime = os.environ.get("WEX_RUNTIME", binary)
 nodes = [f"board{b}cell{i}" for b in range(5) for i in range(20)]
 spec = dict(format="fixed-pulse-v1", nodes=nodes, source=nodes[0],
             edges=[{"from": a, "to": b, "weight": 1} for a, b in zip(nodes, nodes[1:])],
@@ -57,7 +60,7 @@ with pc_directory("work") as work, ExitStack() as stack:
     inbox = root / ".graph-received"
 
     def launch(*args):
-        proc = sp.Popen([binary, work, *args], stdout=sp.PIPE, text=True)
+        proc = sp.Popen([runtime if args[0] == "graph-engine" else binary, work, *args], stdout=sp.PIPE, text=True)
         stack.callback(stop, proc)
         return proc
 
@@ -88,6 +91,12 @@ with pc_directory("work") as work, ExitStack() as stack:
     until(record("solo").exists)
     baseline = json.loads(record("solo").read_bytes())["state"]["Completed"]
     compare_offline(payload, baseline)
+    for executable in (runtime, binary):
+        report = sp.run([executable, work, "graph-result", "solo"],
+                        capture_output=True, check=True, timeout=3)
+        assert json.loads(report.stdout) == baseline
+    if runtime != binary:
+        print("PASS standalone runtime and service CLI read identical reports")
     assert baseline["observations"][1]["signal"] == [0] * 99 + [1]
     stop(engine)
 

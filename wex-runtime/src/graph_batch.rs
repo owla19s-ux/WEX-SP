@@ -93,7 +93,10 @@ pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()>
     Ok(())
 }
 
-pub(crate) fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Result<serde_json::Value> {
+pub fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Result<serde_json::Value> {
+    if !valid(id) || id.len() > 61 || !cfg!(target_os = "linux") {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let request = if let Some(raw) = body {
         let snapshots = graph::batch_snapshots(raw)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;

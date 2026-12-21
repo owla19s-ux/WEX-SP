@@ -118,11 +118,11 @@ pub(crate) fn enqueue(dir: &str, id: &str) -> io::Result<()> {
 }
 
 pub(crate) fn run_engine(dir: &str, ms: u64) -> io::Result<()> {
-    run_mode(dir, ms, false)
+    run_mode(dir, ms, None)
 }
 
-pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
-    if !cfg!(target_os = "linux") || ms > 1000 || (web && ms == 0) {
+pub fn run_mode(dir: &str, ms: u64, on_ready: Option<fn(&Path) -> io::Result<()>>) -> io::Result<()> {
+    if !cfg!(target_os = "linux") || ms > 1000 || (on_ready.is_some() && ms == 0) {
         return Err(invalid());
     }
     let tasks = GraphTasks::open(Path::new(dir))?;
@@ -133,8 +133,8 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("engine already running"))?;
         (lease, tasks.claim()?)
     };
-    if web {
-        crate::http::engine_page(&tasks.root)?;
+    if let Some(start) = on_ready {
+        start(&tasks.root)?;
     }
     loop {
         if let Some(mut job) = next.take() {
@@ -230,7 +230,7 @@ impl GraphTasks {
         Ok(())
     }
 
-    pub(crate) fn receive_events(&self) -> io::Result<()> {
+    pub fn receive_events(&self) -> io::Result<()> {
         let tasks = Self::open(&self.root)?;
         tasks.receive()?;
         thread::Builder::new()
@@ -247,7 +247,7 @@ impl GraphTasks {
 
 impl GraphTasks {
     // A request reserves a revision. Only the engine confirms the new phase.
-    pub(crate) fn control(&self, id: &str, revision: u64, action: &str) -> io::Result<Record> {
+    pub fn control(&self, id: &str, revision: u64, action: &str) -> io::Result<Record> {
         let _guard = self.guard()?;
         let conflict = || io::Error::from(io::ErrorKind::AlreadyExists);
         let mut r = self
@@ -345,7 +345,7 @@ pub(crate) fn recover(dir: &str, source: &str, target: &str) -> io::Result<()> {
 }
 
 impl GraphTasks {
-    pub(crate) fn recover_as(&self, source: &str, target: &str) -> io::Result<usize> {
+    pub fn recover_as(&self, source: &str, target: &str) -> io::Result<usize> {
     if !valid(source) || !valid(target) || source == target {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -373,7 +373,7 @@ impl GraphTasks {
 
 
 impl GraphTasks {
-    pub(crate) fn set_gain(&self, id: &str, expected: u64, cell: String,
+    pub fn set_gain(&self, id: &str, expected: u64, cell: String,
                           gain: f64, source: &str) -> io::Result<Record> {
         let _guard = self.guard()?;
         let conflict = || io::Error::from(io::ErrorKind::AlreadyExists);

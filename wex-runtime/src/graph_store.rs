@@ -7,11 +7,11 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
-use wex_sp_parity::graph::Report;
+use wex_engine::graph::{self, Report};
 
 use wex_engine::{mechanism::Memory, runner::{self, engine_for, ENGINE, INPUT_GRAPH, PROBE}};
 
-pub(super) fn run_job(snapshot: &str, saved: Option<Saved>, edits: &mut Vec<graph::GainEdit>,
+pub fn run_job(snapshot: &str, saved: Option<Saved>, edits: &mut Vec<graph::GainEdit>,
            after: impl FnMut(usize, &[f64], &Report, &mut Vec<graph::GainEdit>, Option<&Memory>))
     -> Result<Report, graph::Error>
 {
@@ -21,7 +21,7 @@ pub(super) fn run_job(snapshot: &str, saved: Option<Saved>, edits: &mut Vec<grap
 const MAX_ACTIVE: usize = 8;
 
 #[derive(Serialize, Deserialize)]
-pub(super) enum State {
+pub enum State {
     Pending,
     Queued,
     Running {
@@ -38,7 +38,7 @@ pub(super) enum State {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Record {
+pub struct Record {
     pub id: String,
     pub snapshot: String,
     engine: String,
@@ -52,7 +52,7 @@ pub(super) struct Record {
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Mode {
+pub enum Mode {
     #[default]
     Batch,
     Running,
@@ -62,14 +62,14 @@ pub(crate) enum Mode {
     Resuming,
 }
 
-pub(crate) struct GraphTasks {
+pub struct GraphTasks {
     root: PathBuf,
     active: HashSet<String>,
-    pub(crate) external: bool,
+    pub external: bool,
 }
 
 impl GraphTasks {
-    pub(crate) fn open(dir: &Path) -> io::Result<Self> {
+    pub fn open(dir: &Path) -> io::Result<Self> {
         Ok(Self {
             root: dir.canonicalize()?,
             active: HashSet::new(),
@@ -77,7 +77,7 @@ impl GraphTasks {
         })
     }
 
-    // All callers validate task IDs before entering this module.
+    // Public entry points validate IDs before constructing runtime paths.
     fn path(&self, id: &str) -> PathBuf {
         self.root.join(format!("graph-v1-{id}.json"))
     }
@@ -100,7 +100,8 @@ impl GraphTasks {
         File::open(&self.root)?.sync_all()
     }
 
-    pub(super) fn read(&self, id: &str) -> io::Result<Option<Record>> {
+    pub fn read(&self, id: &str) -> io::Result<Option<Record>> {
+        crate::tasks::validate_id(&id)?;
         let _guard = self.guard()?;
         self.lookup(id)
     }
@@ -143,7 +144,8 @@ impl GraphTasks {
         Ok(Some(r))
     }
 
-    pub(super) fn accept(&mut self, id: String, snapshot: String) -> io::Result<(Record, bool)> {
+    pub fn accept(&mut self, id: String, snapshot: String) -> io::Result<(Record, bool)> {
+        crate::tasks::validate_id(&id)?;
         let _guard = self.guard()?;
         if let Some(r) = self.lookup(&id)? {
             if snapshot != r.snapshot {
@@ -179,7 +181,8 @@ impl GraphTasks {
         Ok((r, true))
     }
 
-    pub(super) fn finish(&mut self, r: Record) -> io::Result<()> {
+    pub fn finish(&mut self, r: Record) -> io::Result<()> {
+        crate::tasks::validate_id(&r.id)?;
         if !self.active.remove(&r.id) {
             return Err(io::Error::other("no graph worker"));
         }
@@ -190,8 +193,7 @@ impl GraphTasks {
 
 // Manual, offline only. Restoring a report never submits a runtime job.
 use io::Read;
-use wex_sp_parity::{
-    graph,
+use crate::{
     tasks::Store,
     vault::{disjoint_dirs, Vault},
 };
@@ -211,7 +213,7 @@ fn invalid() -> io::Error {
 }
 
 fn valid(id: &str) -> bool {
-    crate::http::valid_id(id)
+    crate::tasks::validate_id(id).is_ok()
 }
 
 impl Archive {
@@ -325,16 +327,18 @@ pub(crate) fn export(vault: &str, key: &str) -> io::Result<()> {
 
 #[path = "graph_batch.rs"]
 mod batch;
-pub(crate) use batch::{batch_command, batch_request};
+pub(crate) use batch::batch_command;
+pub use batch::batch_request;
 
 #[path = "graph_engine.rs"]
 mod engine;
-pub(crate) use engine::{recover, enqueue, run_engine, run_mode};
+pub(crate) use engine::{recover, enqueue, run_engine};
+pub use engine::run_mode;
 
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Saved {
+pub struct Saved {
     pub frame: graph::Checkpoint,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory: Option<Memory>,
@@ -358,9 +362,9 @@ fn checksum(id: &str, snapshot: &str, edits: &[graph::GainEdit], frame: &graph::
 }
 
 impl Record {
-    pub(super) fn is_input_graph(&self) -> bool { self.engine == INPUT_GRAPH }
+    pub fn is_input_graph(&self) -> bool { self.engine == INPUT_GRAPH }
 
-    pub(super) fn is_probe(&self) -> bool { self.engine == PROBE }
+    pub fn is_probe(&self) -> bool { self.engine == PROBE }
 
     fn save_frame(&mut self, frame: graph::Checkpoint, state: Option<&Memory>) -> io::Result<()> {
         let checksum = checksum(&self.id, &self.snapshot, &self.edits, &frame, state)?;

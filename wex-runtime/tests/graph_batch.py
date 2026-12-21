@@ -54,6 +54,10 @@ with tempfile.TemporaryDirectory(prefix="批次 测试 ") as folder:
     tmp.write_text("partial")
     assert call("graph-batch", "scan", body=plan)["new"]
     assert not call("graph-batch", "scan", body=plan)["new"]
+    call("graph-result", "scan-01", fail=True)
+    call("graph-result", "../illegal", fail=True)
+    call("serve-engine", "0", fail=True)
+    call("graph-web", "10", fail=True)
     call("graph-batch", "scan", body=dict(plan, cases=[{}]), fail=True)
     call("graph-batch", "other", body=plan, fail=True)
     call("graph-submit", "scan-03", body=base, fail=True)
@@ -78,6 +82,8 @@ with tempfile.TemporaryDirectory(prefix="批次 测试 ") as folder:
             "completed","interrupted","completed","completed"]
         assert not call("graph-batch","scan",body=plan)["new"]
         assert first == result(1).stat().st_mtime_ns
+        assert call("graph-result","scan-01") == json.loads(result(1).read_bytes())["state"]["Completed"]
+        call("graph-result","scan-02",fail=True)
         assert json.loads(result(2).read_bytes())["checkpoint"]["frame"]["round"] >= 1
         subprocess.run([binary,root,"graph-recover","scan-02","continued"],check=True,timeout=3)
         continued = root / "graph-v1-continued.json"

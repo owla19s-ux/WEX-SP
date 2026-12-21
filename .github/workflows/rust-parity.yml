@@ -19,6 +19,8 @@ jobs:
           rustc --version
           cargo fetch --locked
           cargo build --locked --offline -p wex-engine
+          cargo build --locked --offline -p wex-runtime
+          export WEX_RUNTIME="$PWD/wex-server/target/debug/wex-runtime"
           WEX_OFFLINE_ENGINE="$PWD/wex-server/target/debug/wex-engine" cargo test --locked --offline --workspace
       - name: Verify local task page in real headless Chrome
         run: |

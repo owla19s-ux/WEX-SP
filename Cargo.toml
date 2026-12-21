@@ -1,5 +1,5 @@
 [workspace]
-members = ["wex-protocol", "wex-engine", "wex-server"]
+members = ["wex-protocol", "wex-engine", "wex-runtime", "wex-server"]
 resolver = "2"
 
 [workspace.package]
@@ -13,3 +13,4 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 wex-protocol = { path = "wex-protocol" }
 wex-engine = { path = "wex-engine" }
+wex-runtime = { path = "wex-runtime" }

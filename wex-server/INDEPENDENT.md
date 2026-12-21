@@ -5,7 +5,7 @@ from the archive directory. Use the same binary version for both processes.
 This mode uses local files and advisory locking. The default graph-engine mode adds no network listener
 to the engine. The existing serve command still runs new jobs in-process.
 
-Build with cargo build --locked. Run these commands from wex-server in
+Build both entry points with cargo build --locked -p wex-runtime -p wex-sp-parity. Run these commands from wex-server in
 separate terminals, with RUN pointing to the same existing directory.
 
     target/debug/wex-sp-parity "$RUN" graph-engine 20
@@ -262,3 +262,26 @@ The in-process serve mode does not run batches. On the direct graph page,
 enter a batch ID and comma-separated seeds to submit the synthetic five-board
 random graph. Query by ID after reconnecting and select a completed case
 to inspect its ordinary graph result. Repeated seeds are separate cases.
+
+## Standalone Linux runtime
+
+From the workspace root, cargo build --locked -p wex-runtime builds the
+persistent worker without the service, web assets, Axum or Tokio. In
+wex-server, point RUN at an existing trusted local directory. Use the
+same build version for all participants. Submit a snapshot before or
+after starting the worker.
+
+    target/debug/wex-runtime "$RUN" graph-submit trial < pulse.json
+    target/debug/wex-runtime "$RUN" graph-engine
+
+In another terminal, read the completed JSON report. A missing, unfinished
+or interrupted task returns a nonzero exit status without a report.
+
+    target/debug/wex-runtime "$RUN" graph-result trial
+
+The same executable accepts graph-batch, graph-batch-status, graph-recover,
+graph-archive, graph-export and graph-import with the arguments above.
+The original wex-sp-parity executable delegates those commands to the same
+runtime. Only one worker may own a directory. Use wex-sp-parity for
+serve-engine or graph-web. The latter starts its own worker.
+The separate wex-engine executable still runs just one snapshot on stdin.

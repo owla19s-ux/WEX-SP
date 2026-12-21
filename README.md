@@ -7,7 +7,8 @@
 | --- | --- |
 | [wex-engine](wex-engine/) | 图计算、容量与时钟机制、批次参数校验、离线命令和计算回归 |
 | [wex-protocol](wex-protocol/) | 任务回执、观察结果、检查点和增益干预的数据类型 |
-| [wex-server](wex-server/) | 独立引擎进程的运行控制、队列、持久化、归档和回环 HTTP |
+| [wex-runtime](wex-runtime/) | 常驻引擎进程、批次队列、检查点、任务存储和归档 |
+| [wex-server](wex-server/) | 回环 HTTP、合成页面和兼容命令行入口 |
 | [wex-web](wex-web/) | 编译时嵌入服务端的合成页面和浏览器客户端 |
 
 从仓库根目录构建，使用 Rust 1.89 或更新版本。工作区共用根目录 Cargo.lock。
@@ -16,14 +17,15 @@
 ```sh
 cargo build --locked -p wex-engine
 echo '{"format":"clock-probe-v2","inputs":[[3,0.5,0],[0,0,0]]}' | wex-server/target/debug/wex-engine
+cargo build --locked -p wex-runtime
 cargo build --locked -p wex-sp-parity
 cargo test --locked --workspace
 ```
 
 离线程序从标准输入读取单个方案，向标准输出写出 JSON 报告后退出。
-它不需要管理服务、网页、Node 或网络监听。持续运行、批量队列、暂停及续算
-继续使用 [独立运行指南](wex-server/INDEPENDENT.md) 中的 graph-engine、
-graph-web 和 serve-engine 命令。网页文件修改后需要重新构建服务端。
+它不需要管理服务、网页、Node 或网络监听。Linux 后台运行可以只部署 wex-runtime，使用 graph-engine 命令。
+需要管理页面时再启动 wex-sp-parity 的 serve-engine，或单独用 graph-web 直连。
+旧的 wex-sp-parity 命令仍然有效，详见[独立运行指南](wex-server/INDEPENDENT.md)。网页文件修改后需要重新构建服务端。
 
 ## 本机 HTTP 验证（Linux，合成三格任务）
 

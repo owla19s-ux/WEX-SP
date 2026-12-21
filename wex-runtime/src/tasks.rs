@@ -1,6 +1,7 @@
 //! Single-writer local task storage for the synthetic three-cell fixture only.
 
-use crate::{task_receipt::{Outcome, Receipt, ResultHandoff}, ChainState};
+use wex_engine::ChainState;
+use wex_protocol::task_receipt::{Outcome, Receipt, ResultHandoff};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};

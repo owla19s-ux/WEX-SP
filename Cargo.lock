@@ -410,6 +410,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wex-runtime"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wex-engine",
+ "wex-protocol",
+]
+
+[[package]]
 name = "wex-sp-parity"
 version = "0.1.0"
 dependencies = [
@@ -419,6 +429,7 @@ dependencies = [
  "tokio",
  "wex-engine",
  "wex-protocol",
+ "wex-runtime",
 ]
 
 [[package]]
