@@ -129,3 +129,32 @@ offers explicit recovery under a new ID for interrupted jobs with a saved
 checkpoint. The /recover action accepts a target ID and queues continuation.
 Wait for engine startup to finalize the interruption. Use the new ID to
 check status. No automatic continuation or mutation of the source occurs.
+
+## Synthetic mechanism trace (Linux CLI)
+
+From wex-server, run cargo build --locked --bin mechanism-trace.
+Send a single JSON request on stdin, for example
+
+    echo '{"plan":{"format":"capacity-probe-v1","capacity":1,"depth":2,"inputs":[[3,-1],[2,-2],[0,0]]},"until":2}' | target/debug/mechanism-trace
+    echo '{"plan":{"format":"clock-probe-v1","inputs":[[3,1,0],[4,1,1],[5,0,0]]},"until":2}' | target/debug/mechanism-trace
+
+Save stdout. To resume, copy its checkpoint object into the top level of
+the same request and increase until to 3. The runner recomputes the prefix
+to check state consistency, then emits only the new frames and a checkpoint.
+This checks state equivalence, not provenance or integrity of the plan.
+Omit checkpoint for replay. Each invocation stops at the requested round.
+Limit input including checkpoint to 256 KiB and plans to 1000 rounds.
+Capacity traces use two signed lines with one round in transit, then FIFO
+service and newest-batch eviction. Pending excludes transit. Clock inputs
+are [data, first, second] with level 1 high, sampled on the next round.
+Only the two probe channels are observed. No listener or background job.
+
+These isolated runners do not extend fixed-pulse-v1/v2, graph-engine,
+the manager, or archives. The branch lacks WEX-SP-Rust-Plan.md,
+WEX-SP-PC-P0-P1.md and Node PC 0.1 reference sources. Pending comparison
+covers waveforms, periods, seeded randomness, delays, ports, connection
+attributes, overrides, logic, memory, events, queues and observers.
+The graph kernel already supports edge weights, copy/split, one-round
+propagation, selected observers and V2 gains, retention and threshold.
+Confirm ordering of receiver service, gain and threshold and clock wiring
+before combining mechanisms. No Node equivalence is claimed.
