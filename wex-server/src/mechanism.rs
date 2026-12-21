@@ -94,3 +94,34 @@ impl Plan {
         Ok(report)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_each_boundary_without_republishing_prefix() {
+        for plan in [
+            Plan::Capacity { capacity: 0.75, depth: 2,
+                inputs: vec![[2., -1.], [1., 2.], [0., -1.], [0.; 2], [0.; 2]] },
+            Plan::Clock { inputs: vec![[2,1,0], [3,1,1], [4,0,0], [5,1,1], [6,0,0]] },
+        ] {
+            let mut frames = Vec::new();
+            let full = plan.run(None, |round, values, report, state| {
+                frames.push((graph::Checkpoint {
+                    round, values: values.to_vec(), report: report.clone(),
+                }, state.clone()));
+            }).unwrap();
+            for (mut cp, memory) in frames {
+                let bytes = serde_json::to_vec(&(&cp, &memory)).unwrap();
+                let mut calls = Vec::new();
+                let resumed = plan.run(Some(serde_json::from_slice(&bytes).unwrap()),
+                    |n, _, _, _| calls.push(n)).unwrap();
+                assert_eq!(resumed, full);
+                assert_eq!(calls, (cp.round + 1..=full.rounds).collect::<Vec<_>>());
+                cp.report.observations[0].signal[0] += 1.;
+                assert!(plan.run(Some((cp, memory)), |_, _, _, _| panic!()).is_err());
+            }
+        }
+    }
+}

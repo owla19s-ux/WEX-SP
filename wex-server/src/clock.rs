@@ -1,7 +1,7 @@
 //! Two-stage synthetic latch. Only level 1 counts as high in this probe.
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClockPair {
     round: usize,
