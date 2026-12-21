@@ -87,6 +87,11 @@ fn valid_id(id: &str) -> bool {
 /// Nodes have unit gain and zero retain/threshold. Observers do not affect the run.
 /// Any field outside this format is an error instead of silently approximated.
 pub fn run(config: &str) -> Result<Report, Error> {
+    run_observed(config, |_, _| {})
+}
+
+/// Notify the local runner after a whole round. No control or I/O in the kernel.
+pub fn run_observed(config: &str, mut after: impl FnMut(usize, usize)) -> Result<Report, Error> {
     if config.len() > MAX_CONFIG_BYTES {
         return Err(Error::Invalid("specification is too large"));
     }
@@ -159,6 +164,7 @@ pub fn run(config: &str) -> Result<Report, Error> {
             observer.signal.push(next[i]);
         }
         std::mem::swap(&mut prev, &mut next);
+        after(round + 1, rounds);
     }
     Ok(report)
 }

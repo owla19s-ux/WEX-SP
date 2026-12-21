@@ -15,6 +15,8 @@ const MAX_ACTIVE: usize = 8;
 #[derive(Serialize, Deserialize)]
 pub(super) enum State {
     Pending,
+    Queued,
+    Running { round: usize, total: usize },
     Failed(String),
     Completed(Report),
 }
@@ -31,6 +33,7 @@ pub(super) struct Record {
 pub(crate) struct GraphTasks {
     root: PathBuf,
     active: HashSet<String>,
+    pub(crate) external: bool,
 }
 
 impl GraphTasks {
@@ -38,6 +41,7 @@ impl GraphTasks {
         Ok(Self {
             root: dir.canonicalize()?,
             active: HashSet::new(),
+            external: false,
         })
     }
 
@@ -47,6 +51,10 @@ impl GraphTasks {
     }
 
     fn commit(&self, r: &Record) -> io::Result<()> {
+        self.write_to(r, self.path(&r.id))
+    }
+
+    fn write_to(&self, r: &Record, destination: PathBuf) -> io::Result<()> {
         let tmp = self.root.join(".graph-write.tmp");
         match fs::remove_file(&tmp) {
             Ok(()) => (),
@@ -56,12 +64,32 @@ impl GraphTasks {
         let mut f = File::create_new(&tmp)?;
         f.write_all(&serde_json::to_vec(r)?)?;
         f.sync_all()?;
-        fs::rename(tmp, self.path(&r.id))?;
+        fs::rename(tmp, destination)?;
         File::open(&self.root)?.sync_all()
     }
 
     pub(super) fn read(&self, id: &str) -> io::Result<Option<Record>> {
-        let path = self.path(id);
+        let _guard = self.guard()?;
+        self.lookup(id)
+    }
+
+    fn lookup(&self, id: &str) -> io::Result<Option<Record>> {
+        if let Some(r) = self.load(self.path(id))? {
+            if r.id != id {
+                return Err(invalid());
+            }
+            return Ok(Some(r));
+        }
+        let mut slot = self.load(self.slot())?.filter(|r| r.id == id);
+        if let Some(r) = &mut slot {
+            if matches!(r.state, State::Running { .. }) && !self.online()? {
+                r.state = State::Failed("graph_interrupted".into());
+            }
+        }
+        Ok(slot)
+    }
+
+    fn load(&self, path: PathBuf) -> io::Result<Option<Record>> {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -69,17 +97,18 @@ impl GraphTasks {
             _ => return Err(io::Error::other("invalid graph record")),
         }
         let mut r: Record = serde_json::from_slice(&fs::read(path)?)?;
-        if r.id != id || r.engine != ENGINE {
+        if !valid(&r.id) || r.engine != ENGINE {
             return Err(io::Error::other("graph identity mismatch"));
         }
-        if matches!(r.state, State::Pending) && !self.active.contains(id) {
+        if matches!(r.state, State::Pending) && !self.active.contains(&r.id) {
             r.state = State::Failed("graph_interrupted".into());
         }
         Ok(Some(r))
     }
 
     pub(super) fn accept(&mut self, id: String, snapshot: String) -> io::Result<(Record, bool)> {
-        if let Some(r) = self.read(&id)? {
+        let _guard = self.guard()?;
+        if let Some(r) = self.lookup(&id)? {
             if snapshot != r.snapshot {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
@@ -95,6 +124,17 @@ impl GraphTasks {
             engine: ENGINE.into(),
             state: State::Pending,
         };
+        if self.external {
+            if self.load(self.slot())?.is_some() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let queued = Record {
+                state: State::Queued,
+                ..r
+            };
+            self.write_to(&queued, self.slot())?;
+            return Ok((queued, true));
+        }
         self.commit(&r)?;
         self.active.insert(r.id.clone());
         Ok((r, true))
@@ -104,6 +144,7 @@ impl GraphTasks {
         if !self.active.remove(&r.id) {
             return Err(io::Error::other("no graph worker"));
         }
+        let _guard = self.guard()?;
         self.commit(&r)
     }
 }
@@ -228,3 +269,7 @@ pub(crate) fn export(vault: &str, key: &str) -> io::Result<()> {
     println!("{}", serde_json::to_string(&archive)?);
     Ok(())
 }
+
+#[path = "graph_engine.rs"]
+mod engine;
+pub(crate) use engine::{enqueue, run_engine};

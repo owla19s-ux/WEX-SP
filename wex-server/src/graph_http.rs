@@ -19,12 +19,21 @@ fn unavailable() -> Reply {
 
 fn response(r: &Record, result: bool, mut code: Code) -> Reply {
     let outcome = match &r.state {
-        Phase::Pending => Outcome::Pending,
+        Phase::Pending | Phase::Queued | Phase::Running { .. } => Outcome::Pending,
         Phase::Completed(report) => Outcome::Completed(report),
         Phase::Failed(_) => Outcome::Interrupted,
     };
     let receipt = outcome.receipt(&r.id);
     let mut value = json!({"id":receipt.task_id,"status":receipt.status.as_str()});
+    match &r.state {
+        Phase::Queued => value["phase"] = json!("queued"),
+        Phase::Running {round,total} => {
+            value["phase"] = json!("running");
+            value["round"] = json!(round);
+            value["total"] = json!(total);
+        }
+        _ => (),
+    }
     if let Phase::Failed(reason) = &r.state {
         value["error"] = json!(reason)
     }
@@ -74,6 +83,7 @@ pub(super) async fn submit(
             Err(_) => return unavailable(),
         };
         let reply = response(&job, false, Code::ACCEPTED);
+        if matches!(job.state, Phase::Queued) { return reply; }
         tokio::task::spawn_blocking(move || {
             let api = api;
             job.state = match std::panic::catch_unwind(|| graph::run(&job.snapshot)) {

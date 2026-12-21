@@ -10,3 +10,14 @@ fn graph_lifecycle() {
         .expect("graph lifecycle requires Python 3");
     assert!(status.success());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn independent_engine() {
+    let status = std::process::Command::new("python3")
+        .args(["-I", "tests/independent.py"])
+        .arg(env!("CARGO_BIN_EXE_wex-sp-parity"))
+        .status()
+        .expect("independent engine requires Python 3");
+    assert!(status.success());
+}

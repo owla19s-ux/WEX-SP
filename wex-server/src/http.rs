@@ -30,6 +30,10 @@ struct Api {
 }
 
 pub fn serve(dir: &Path, port: u16, vault_dir: Option<&Path>) -> io::Result<()> {
+    serve_mode(dir,port,vault_dir,false)
+}
+
+pub fn serve_mode(dir: &Path, port: u16, vault_dir: Option<&Path>, external: bool) -> io::Result<()> {
     let (store, vault) = if let Some(path) = vault_dir {
         let (dir, path) = disjoint_dirs(dir, path)?;
         (Store::open(dir)?, Some(Arc::new(Mutex::new(Vault::open(path)?))))
@@ -41,7 +45,10 @@ pub fn serve(dir: &Path, port: u16, vault_dir: Option<&Path>) -> io::Result<()> 
         // No bind address supplied by the caller, even for port 0.
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await?;
         let host = listener.local_addr()?.to_string();
-        let api = Api { host: host.clone(), store: Arc::new(Mutex::new(store)), graphs: Arc::new(Mutex::new(graph_http::GraphTasks::open(dir)?)), vault };
+        let mut graphs = graph_http::GraphTasks::open(dir)?;
+        graphs.external = external;
+        if external { graphs.receive_events()?; }
+        let api = Api { host: host.clone(), store: Arc::new(Mutex::new(store)), graphs: Arc::new(Mutex::new(graphs)), vault };
         let mut app = Router::new()
             .route("/v1/tasks/{id}", get(status).put(submit))
             .route("/v1/tasks/{id}/run", post(execute))

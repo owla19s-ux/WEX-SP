@@ -1,0 +1,135 @@
+"""Process-level Linux regression, temporary data and loopback only."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import subprocess as sp
+import sys
+import tempfile
+import time
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+binary = sys.argv[1]
+nodes = [f"board{b}cell{i}" for b in range(5) for i in range(20)]
+spec = dict(format="fixed-pulse-v1", nodes=nodes, source=nodes[0],
+            edges=[{"from": a, "to": b, "weight": 1} for a, b in zip(nodes, nodes[1:])],
+            observers=[nodes[0], nodes[-1]], rounds=100, route="copy", amount=1)
+payload = json.dumps(spec).encode()
+
+
+def until(check):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(0.02)
+    raise AssertionError(f"timed out: {check}")
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=3)
+
+
+with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as stack:
+    root = Path(work)
+    slot = root / ".graph-slot.json"
+    out = root / ".graph-outbox"
+    inbox = root / ".graph-received"
+
+    def launch(*args):
+        proc = sp.Popen([binary, work, *args], stdout=sp.PIPE, text=True)
+        stack.callback(stop, proc)
+        return proc
+
+    def serve():
+        global origin
+        proc = launch("serve-engine", "0")
+        origin = proc.stdout.readline().strip().split(" ", 1)[1]
+        return proc
+
+    def request(task, data=None, expected=200):
+        req = Request(origin + "/demo/v1/graph-tasks/" + task, data=data, headers={
+            "Origin": origin, "Sec-Fetch-Site": "same-origin", "X-WEX-Demo": "1",
+            "Content-Type": "application/json"}, method="GET" if data is None else "PUT")
+        try:
+            with urlopen(req, timeout=3) as response:
+                assert response.status == expected
+                return json.load(response)
+        except HTTPError as e:
+            assert e.code == expected, (e.code, expected)
+            return json.load(e)
+
+    def record(name):
+        return root / f"graph-v1-{name}.json"
+
+    # No management server or browser. Start with a durable offline submission.
+    sp.run([binary, work, "graph-submit", "solo"], input=payload, check=True, timeout=3)
+    engine = launch("graph-engine")
+    until(record("solo").exists)
+    baseline = json.loads(record("solo").read_bytes())["state"]["Completed"]
+    assert baseline["observations"][1]["signal"] == [0] * 99 + [1]
+    stop(engine)
+
+    server = serve()
+    assert (inbox / "solo").is_file()
+    assert request("live", payload, 202)["phase"] == "queued"
+    request("other", payload, 503)
+    engine = launch("graph-engine", "20")
+    until(lambda: request("live").get("round", 0) > 0)
+    duplicate = sp.run([binary, work, "graph-engine"], timeout=2, capture_output=True)
+    assert duplicate.returncode != 0 and b"already running" in duplicate.stderr
+    request("live", payload)
+    request("live", payload + b" ", 409)
+    stop(server)
+    # Reattach while still in flight. A new submission must bind to the same job.
+    first = json.loads(slot.read_bytes())["state"]["Running"]["round"]
+    until(lambda: json.loads(slot.read_bytes())["state"]["Running"]["round"] > first)
+    server = serve()
+    assert request("live", payload)["round"] > first
+    stop(server)
+    before = json.loads(slot.read_bytes())["state"]["Running"]["round"]
+    until(record("live").exists)
+    assert 0 < before < 100 and engine.poll() is None
+    assert (out / "live").exists() and not (inbox / "live").exists()
+    completed = json.loads(record("live").read_bytes())["state"]["Completed"]
+    assert completed == baseline
+    server = serve()
+    assert request("live/result")["result"] == baseline
+    assert json.loads((inbox / "live").read_bytes()) == {"id": "live", "status": "completed"}
+    assert not (out / "live").exists()
+    stamp = record("live").stat().st_mtime_ns
+    assert request("live", payload)["status"] == "completed"
+    assert record("live").stat().st_mtime_ns == stamp
+
+    # Detach management and archive the immutable result with the engine alive.
+    stop(server)
+    with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
+        def cli(folder, *args, data=None):
+            return sp.run([binary, folder, *args], input=data, capture_output=True,
+                          timeout=4, check=True).stdout
+
+        for _ in range(2):
+            cli(vault, "graph-archive", work, "trial", "live")
+        exported = cli(vault, "graph-export", "trial.live")
+        cli(clean, "graph-import", data=exported)
+        assert cli(clean, "graph-export", "trial.live") == exported
+        assert json.loads(exported)["task"]["state"]["Completed"] == baseline
+    assert engine.poll() is None
+    server = serve()
+    request("lost", payload, 202)
+    until(lambda: request("lost").get("round", 0) > 0)
+    stop(engine)
+    assert request("lost")["error"] == "graph_interrupted"
+    engine = launch("graph-engine")
+    until(record("lost").exists)
+    assert request("lost", payload)["status"] == "interrupted"
+    request("lost/result", expected=409)
+    until((inbox / "lost").exists)
+    stop(server)
+    server = serve()
+    assert sorted(p.name for p in inbox.iterdir()) == ["live", "lost", "solo"]
+    assert request("lost")["status"] == "interrupted"
+    print(f"PASS standalone, service killed at {before}, offline completion at 100, replay and engine loss")
