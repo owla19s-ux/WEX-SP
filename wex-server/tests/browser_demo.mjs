@@ -165,8 +165,10 @@ try {
     // This directory has no management service when the browser submits.
     const graphs = join(root, "graph-store");
     await mkdir(graphs, {mode:0o700});
+    let engineProcess;
     async function launchGraph(args) {
         const proc=start(binary,[graphs,...args],{stdio:["ignore","pipe","inherit"]});
+        if (args[0]==="graph-web") engineProcess=proc;
         let url;
         createInterface({input:proc.stdout}).on("line",line=>{
             url ||= /^listening (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
@@ -252,6 +254,35 @@ try {
     assert.equal(edited.edits[0].after_round,paused);
     assert.equal(edited.edits[0].source,"engine-page");
     console.log("Direct engine page, reconnect, pause, one step, stale management revision and completion passed");
+
+    await evalPage('document.querySelector("#task").value="before-loss"');
+    await click("start");
+    await phase("running");
+    await click("pause");
+    await phase("paused");
+    const savedRound = await round();
+    await click("apply");
+    await retry(()=>evalPage('document.querySelectorAll("#changes li").length===1'),"edit before loss");
+    await cdp("Page.navigate",{url:"about:blank"});
+    const exited = once(engineProcess,"exit");
+    engineProcess.kill("SIGKILL");
+    await exited;
+    const restarted = await launchGraph(["graph-web","10"]);
+    await cdp("Page.navigate",{url:restarted+"/demo/graph"});
+    await retry(()=>evalPage('document.readyState==="complete" && !!document.querySelector("#open")'), "restarted page");
+    await evalPage('document.querySelector("#task").value="before-loss"');
+    await click("open");
+    await phase("interrupted");
+    assert.equal(await evalPage('document.querySelector("#checkpoint").textContent'),"已保存至第 "+savedRound+" 轮");
+    await evalPage('document.querySelector("#target").value="after-loss"');
+    await click("recover");
+    await phase("completed");
+    const query = id=>fetch(manager+"/demo/v1/graph-tasks/"+id,{headers}).then(r=>r.json());
+    assert.equal((await query("before-loss")).status,"interrupted");
+    const restored = await query("after-loss/result");
+    assert.equal(restored.edits.length,1);
+    assert.deepEqual(restored.result,edited.result);
+    console.log("Browser explicit recovery preserved one paused edit and its source");
 } finally {
     ws?.close();
     for (const child of children.reverse()) {
