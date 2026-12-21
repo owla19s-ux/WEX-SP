@@ -133,3 +133,43 @@ with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as sta
     assert sorted(p.name for p in inbox.iterdir()) == ["live", "lost", "solo"]
     assert request("lost")["status"] == "interrupted"
     print(f"PASS standalone, service killed at {before}, offline completion at 100, replay and engine loss")
+
+# Race independent browser-facing and management processes at one revision.
+from concurrent.futures import ThreadPoolExecutor
+
+with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
+    engine = launch("graph-web", "25")
+    direct = engine.stdout.readline().strip().split(" ", 1)[1]
+    origin = direct
+    request("dual", payload, 202)
+    until(lambda: request("dual").get("controllable"))
+    manager = serve()
+
+    def command(base, action, revision):
+        req = Request(base + "/demo/v1/graph-tasks/dual/control",
+                      data=json.dumps(dict(action=action, revision=revision)).encode(),
+                      method="POST", headers={"Origin": base, "Sec-Fetch-Site": "same-origin",
+                                              "X-WEX-Demo": "1", "Content-Type": "application/json"})
+        try:
+            with urlopen(req, timeout=3) as reply:
+                return reply.status
+        except HTTPError as error:
+            return error.code
+
+    assert command(origin, "pause", 0) == 202
+    until(lambda: request("dual").get("phase") == "paused")
+    frozen = request("dual")
+    with ThreadPoolExecutor(2) as pool:
+        codes = list(pool.map(lambda base: command(base, "step", frozen["revision"]), [direct, origin]))
+    assert sorted(codes) == [202, 409], codes
+    until(lambda: request("dual").get("phase") == "paused")
+    stepped = request("dual")
+    assert stepped["round"] == frozen["round"] + 1
+    assert command(origin, "resume", frozen["revision"]) == 409
+    assert command(origin, "set-weight", stepped["revision"]) == 400
+    stop(manager)
+    origin = direct
+    assert command(direct, "resume", stepped["revision"]) == 202
+    until(lambda: request("dual")["status"] == "completed")
+    assert request("dual/result")["result"] == baseline
+    print("PASS simultaneous controls, one accepted step, stale rejection, result parity")

@@ -161,6 +161,62 @@ try {
     await retry(() => evalPage(`location.origin === "${plainBase}" && document.readyState === "complete" && document.querySelector("#archive-panel")?.hidden === true`), "no-vault archive panel hidden");
     assert.equal(await evalPage(`(async()=> (await fetch("/demo/v1/tasks/browser-case/archive", { method:"POST", headers: {"X-Wex-Demo":"1", "Content-Type":"application/json"}, body:'{"project":"proof"}' })).status)()`), 404);
     console.log("Default startup has no archive route or visible archive panel");
+
+    // This directory has no management service when the browser submits.
+    const graphs = join(root, "graph-store");
+    await mkdir(graphs, {mode:0o700});
+    async function launchGraph(args) {
+        const proc=start(binary,[graphs,...args],{stdio:["ignore","pipe","inherit"]});
+        let url;
+        createInterface({input:proc.stdout}).on("line",line=>{
+            url ||= /^listening (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
+        });
+        return retry(()=>url,"graph endpoint");
+    }
+    const direct = await launchGraph(["graph-web","60"]);
+    const page = direct + "/demo/graph";
+    const phase = name=>retry(()=>evalPage('document.querySelector("#state")?.dataset.phase === '+JSON.stringify(name)),name);
+    const click = key=>retry(()=>evalPage(`(()=>{
+        const button=document.getElementById("${key}");
+        if(!button || button.disabled) return false;
+        button.click();
+        return true;
+    })()`),"click "+key);
+    const round = ()=>evalPage('document.querySelector("progress").value');
+    await cdp("Page.navigate",{url:page});
+    await retry(()=>evalPage('Boolean(document.querySelector("#start") && document.readyState==="complete")'),"graph page");
+    await click("start");
+    await phase("running");
+    assert.ok(!(await readdir(graphs)).includes(".store.lock"));
+    const beforeRound = await round();
+    await cdp("Page.navigate",{url:"about:blank"});
+    await retry(()=>evalPage('location.href==="about:blank"'),"leave graph page");
+    await pause(350);
+    await cdp("Page.navigate",{url:page});
+    await phase("running");
+    assert.ok(await round()>beforeRound);
+    await click("pause");
+    await phase("paused");
+    const paused = await round();
+    await pause(200);
+    assert.equal(await round(),paused);
+    const manager = await launchGraph(["serve-engine","0"]);
+    const task = "/demo/v1/graph-tasks/pulse-1";
+    const headers = {Origin:manager,"Sec-Fetch-Site":"same-origin","X-Wex-Demo":"1","Content-Type":"application/json"};
+    const info = await (await fetch(manager+task,{headers})).json();
+    assert.equal(info.round,paused);
+    const control = action=>fetch(manager+task+"/control",{method:"POST",headers,body:JSON.stringify({action,revision:info.revision})});
+    assert.equal((await control("edit")).status,400);
+    await click("step");
+    await retry(()=>evalPage('document.querySelector("#state").dataset.phase==="paused" && document.querySelector("progress").value==='+ (paused+1)), "single step");
+    assert.equal((await control("resume")).status,409);
+    assert.equal(await round(),paused+1);
+    await click("resume");
+    await phase("completed");
+    await retry(()=>evalPage('document.querySelectorAll("#signals li").length===5'),"graph report");
+    assert.deepEqual(await evalPage('Array.from(document.querySelectorAll("#signals li"),li=>li.textContent.split(" · ")[1])'),["20","40","60","80","100"]);
+    assert.equal((await (await fetch(manager+task+"/result",{headers})).json()).result.rounds,100);
+    console.log("Direct engine page, reconnect, pause, one step, stale management revision and completion passed");
 } finally {
     ws?.close();
     for (const child of children.reverse()) {

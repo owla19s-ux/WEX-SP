@@ -1,6 +1,6 @@
 //! Loopback graph jobs. The request can disconnect after the blocking operation starts.
-use crate::graph_store as disk;
 use super::{fault, valid_id, Api, Reply};
+use crate::graph_store as disk;
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -27,8 +27,19 @@ fn response(r: &Record, result: bool, mut code: Code) -> Reply {
     let mut value = json!({"id":receipt.task_id,"status":receipt.status.as_str()});
     match &r.state {
         Phase::Queued => value["phase"] = json!("queued"),
-        Phase::Running {round,total} => {
-            value["phase"] = json!("running");
+        Phase::Running {
+            round,
+            total,
+            mode,
+            revision,
+        } => {
+            value["phase"] = if *mode == disk::Mode::Batch {
+                json!("running")
+            } else {
+                json!(mode)
+            };
+            value["revision"] = json!(revision);
+            value["controllable"] = json!(*mode != disk::Mode::Batch && round < total);
             value["round"] = json!(round);
             value["total"] = json!(total);
         }
@@ -83,7 +94,9 @@ pub(super) async fn submit(
             Err(_) => return unavailable(),
         };
         let reply = response(&job, false, Code::ACCEPTED);
-        if matches!(job.state, Phase::Queued) { return reply; }
+        if matches!(job.state, Phase::Queued) {
+            return reply;
+        }
         tokio::task::spawn_blocking(move || {
             let api = api;
             job.state = match std::panic::catch_unwind(|| graph::run(&job.snapshot)) {
@@ -128,4 +141,35 @@ pub(super) async fn status(State(api): State<Api>, Path(id): Path<String>) -> Re
 }
 pub(super) async fn result(State(api): State<Api>, Path(id): Path<String>) -> Reply {
     lookup(api, id, true).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Control {
+    action: String,
+    revision: u64,
+}
+
+pub(super) async fn control(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    Json(cmd): Json<Control>,
+) -> Reply {
+    if !valid_id(&id) || !matches!(cmd.action.as_str(), "pause" | "step" | "resume") {
+        return fault(Code::BAD_REQUEST, "unsupported_control");
+    }
+    tokio::task::spawn_blocking(move || {
+        let Ok(tasks) = api.graphs.lock() else {
+            return unavailable();
+        };
+        match tasks.control(&id, cmd.revision, &cmd.action) {
+            Ok(job) => response(&job, false, Code::ACCEPTED),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                fault(Code::CONFLICT, "refresh_graph_state")
+            }
+            Err(_) => unavailable(),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| unavailable())
 }

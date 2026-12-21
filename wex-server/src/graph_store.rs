@@ -16,7 +16,14 @@ const MAX_ACTIVE: usize = 8;
 pub(super) enum State {
     Pending,
     Queued,
-    Running { round: usize, total: usize },
+    Running {
+        round: usize,
+        total: usize,
+        #[serde(default)]
+        revision: u64,
+        #[serde(default)]
+        mode: Mode,
+    },
     Failed(String),
     Completed(Report),
 }
@@ -28,6 +35,18 @@ pub(super) struct Record {
     pub snapshot: String,
     engine: String,
     pub state: State,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mode {
+    #[default]
+    Batch,
+    Running,
+    Pausing,
+    Paused,
+    Stepping,
+    Resuming,
 }
 
 pub(crate) struct GraphTasks {
@@ -272,4 +291,4 @@ pub(crate) fn export(vault: &str, key: &str) -> io::Result<()> {
 
 #[path = "graph_engine.rs"]
 mod engine;
-pub(crate) use engine::{enqueue, run_engine};
+pub(crate) use engine::{enqueue, run_engine, run_mode};

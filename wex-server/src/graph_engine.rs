@@ -72,7 +72,12 @@ impl GraphTasks {
         };
         match job.state {
             State::Queued => {
-                job.state = State::Running { round: 0, total: 0 };
+                job.state = State::Running {
+                    round: 0,
+                    total: 0,
+                    revision: 0,
+                    mode: Mode::Batch,
+                };
                 self.write_to(&job, self.slot())?;
                 return Ok(Some(job));
             }
@@ -108,7 +113,11 @@ pub(crate) fn enqueue(dir: &str, id: &str) -> io::Result<()> {
 }
 
 pub(crate) fn run_engine(dir: &str, ms: u64) -> io::Result<()> {
-    if !cfg!(target_os = "linux") || ms > 1000 {
+    run_mode(dir, ms, false)
+}
+
+pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
+    if !cfg!(target_os = "linux") || ms > 1000 || (web && ms == 0) {
         return Err(invalid());
     }
     let tasks = GraphTasks::open(Path::new(dir))?;
@@ -119,6 +128,9 @@ pub(crate) fn run_engine(dir: &str, ms: u64) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("engine already running"))?;
         (lease, tasks.claim()?)
     };
+    if web {
+        crate::http::engine_page(&tasks.root)?;
+    }
     loop {
         if let Some(mut job) = next.take() {
             let snapshot = job.snapshot.clone();
@@ -127,15 +139,19 @@ pub(crate) fn run_engine(dir: &str, ms: u64) -> io::Result<()> {
                 if error.is_some() {
                     return;
                 }
-                if round == 1 || round % 100 == 0 || (ms > 0 && round % 10 == 0) {
-                    job.state = State::Running { round, total };
+                if ms > 0 {
+                    error = tasks.boundary(&job.id, round, total, ms).err();
+                } else if round == 1 || round % 100 == 0 {
+                    job.state = State::Running {
+                        round,
+                        total,
+                        revision: 0,
+                        mode: Mode::Batch,
+                    };
                     error = tasks
                         .guard()
                         .and_then(|_guard| tasks.write_to(&job, tasks.slot()))
                         .err();
-                }
-                if ms > 0 && round < total {
-                    thread::sleep(Duration::from_millis(ms));
                 }
             });
             if let Some(e) = error {
@@ -207,5 +223,83 @@ impl GraphTasks {
                 }
             })?;
         Ok(())
+    }
+}
+
+impl GraphTasks {
+    // A request reserves a revision. Only the engine confirms the new phase.
+    pub(crate) fn control(&self, id: &str, revision: u64, action: &str) -> io::Result<Record> {
+        let _guard = self.guard()?;
+        let conflict = || io::Error::from(io::ErrorKind::AlreadyExists);
+        let mut r = self
+            .load(self.slot())?
+            .filter(|r| r.id == id)
+            .ok_or_else(conflict)?;
+        if !self.external || !self.online()? {
+            return Err(conflict());
+        }
+        let State::Running {
+            revision: current,
+            mode,
+            round,
+            total,
+        } = &mut r.state
+        else {
+            return Err(conflict());
+        };
+        if *current != revision || *round >= *total {
+            return Err(conflict());
+        }
+        *mode = match (*mode, action) {
+            (Mode::Running, "pause") => Mode::Pausing,
+            (Mode::Paused, "step") => Mode::Stepping,
+            (Mode::Paused, "resume") => Mode::Resuming,
+            _ => return Err(conflict()),
+        };
+        *current = current.checked_add(1).ok_or_else(invalid)?;
+        self.write_to(&r, self.slot())?;
+        Ok(r)
+    }
+
+    fn boundary(&self, id: &str, round: usize, total: usize, ms: u64) -> io::Result<()> {
+        let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+        loop {
+            {
+                let _guard = self.guard()?;
+                let mut r = self
+                    .load(self.slot())?
+                    .filter(|r| r.id == id)
+                    .ok_or_else(invalid)?;
+                let State::Running {
+                    round: seen,
+                    total: count,
+                    mode,
+                    ..
+                } = &mut r.state
+                else {
+                    return Err(invalid());
+                };
+                let entering = *seen != round;
+                let prev = *mode;
+                *mode = match prev {
+                    Mode::Batch | Mode::Resuming => Mode::Running,
+                    Mode::Pausing => Mode::Paused,
+                    Mode::Stepping if entering => Mode::Paused,
+                    other => other,
+                };
+                let leave = round == total
+                    || *mode == Mode::Stepping
+                    || (*mode == Mode::Running && std::time::Instant::now() >= deadline);
+                *seen = round;
+                *count = total;
+                if entering || *mode != prev {
+                    self.write_to(&r, self.slot())?;
+                }
+                if leave {
+                    return Ok(());
+                }
+            }
+            thread::sleep(Duration::from_millis(ms.clamp(1, 25)));
+        }
     }
 }

@@ -24,7 +24,7 @@ use wex_sp_parity::vault::{disjoint_dirs, Vault};
 #[derive(Clone)]
 struct Api {
     host: String,
-    store: Arc<Mutex<Store>>,
+    store: Option<Arc<Mutex<Store>>>,
     graphs: Arc<Mutex<graph_http::GraphTasks>>,
     vault: Option<Arc<Mutex<Vault>>>,
 }
@@ -48,7 +48,7 @@ pub fn serve_mode(dir: &Path, port: u16, vault_dir: Option<&Path>, external: boo
         let mut graphs = graph_http::GraphTasks::open(dir)?;
         graphs.external = external;
         if external { graphs.receive_events()?; }
-        let api = Api { host: host.clone(), store: Arc::new(Mutex::new(store)), graphs: Arc::new(Mutex::new(graphs)), vault };
+        let api = Api { host: host.clone(), store: Some(Arc::new(Mutex::new(store))), graphs: Arc::new(Mutex::new(graphs)), vault };
         let mut app = Router::new()
             .route("/v1/tasks/{id}", get(status).put(submit))
             .route("/v1/tasks/{id}/run", post(execute))
@@ -61,10 +61,7 @@ pub fn serve_mode(dir: &Path, port: u16, vault_dir: Option<&Path>, external: boo
         if api.vault.is_some() {
             app = app.route("/demo/v1/tasks/{id}/archive", post(archive));
         }
-        let graph_routes = Router::new()
-            .route("/demo/v1/graph-tasks/{id}", get(graph_http::status).put(graph_http::submit))
-            .route("/demo/v1/graph-tasks/{id}/result", get(graph_http::result))
-            .layer(DefaultBodyLimit::max(wex_sp_parity::graph::MAX_CONFIG_BYTES));
+        let graph_routes = graph_routes();
         let app = app.layer(DefaultBodyLimit::max(128)).merge(graph_routes)
             .layer(middleware::from_fn_with_state(api.clone(), local_only))
             .with_state(api);
@@ -148,7 +145,8 @@ async fn with_store<T: Send + 'static>(
         return Err(fault(StatusCode::BAD_REQUEST, "invalid_task_id"));
     }
     tokio::task::spawn_blocking(move || {
-        let mut store = match api.store.try_lock() {
+        let Some(owner) = api.store else { return Err(fault(StatusCode::NOT_FOUND,"no_management_store")); };
+        let mut store = match owner.try_lock() {
             Ok(s) => s,
             Err(TryLockError::WouldBlock) => return Err(fault(StatusCode::SERVICE_UNAVAILABLE, "store_busy")),
             Err(TryLockError::Poisoned(_)) => return Err(fault(StatusCode::INTERNAL_SERVER_ERROR, "store_unavailable")),
@@ -236,4 +234,36 @@ async fn archive(
         vault.archive_from(runtime, &body.project, id)
     }).await?;
     Ok((StatusCode::OK, Json(json!({ "archive_id": record.id() }))))
+}
+
+fn graph_routes()->Router<Api>{
+    Router::new()
+            .route("/demo/v1/graph-tasks/{id}", get(graph_http::status).put(graph_http::submit))
+            .route("/demo/v1/graph-tasks/{id}/result", get(graph_http::result))
+            .route("/demo/v1/graph-tasks/{id}/control", post(graph_http::control))
+            .layer(DefaultBodyLimit::max(wex_sp_parity::graph::MAX_CONFIG_BYTES))
+}
+
+// Optional local interface in the engine process. No management store or vault.
+pub(crate) fn engine_page(dir:&Path)->io::Result<()> {
+    let mut graphs=graph_http::GraphTasks::open(dir)?;
+    graphs.external=true;
+    let socket=std::net::TcpListener::bind((Ipv4Addr::LOCALHOST,0))?;
+    socket.set_nonblocking(true)?;
+    let host=socket.local_addr()?.to_string();
+    let api=Api{host:host.clone(),graphs:Arc::new(Mutex::new(graphs)),store:None,vault:None};
+    let app=graph_routes()
+        .route("/demo/graph",get(||async{Html(include_str!("graph.html"))}))
+        .route("/demo/graph.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("graph.js"))}))
+        .layer(middleware::from_fn_with_state(api.clone(),local_only))
+        .with_state(api);
+    let rt=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    std::thread::Builder::new().name("graph-web".into()).spawn(move||{
+        let result:io::Result<()>=rt.block_on(async{
+            axum::serve(TcpListener::from_std(socket)?,app).await
+        });
+        if let Err(e)=result { eprintln!("graph page stopped: {e}"); }
+    })?;
+    println!("listening http://{host}");
+    io::stdout().flush()
 }

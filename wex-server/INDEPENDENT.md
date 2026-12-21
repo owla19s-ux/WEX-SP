@@ -2,7 +2,7 @@
 
 Use a new, trusted local directory for each experiment set. Keep it separate
 from the archive directory. Use the same binary version for both processes.
-This mode uses local files and advisory locking. It adds no network listener
+This mode uses local files and advisory locking. The default graph-engine mode adds no network listener
 to the engine. The existing serve command still runs new jobs in-process.
 
 Build with cargo build --locked. Run these commands from wex-server in
@@ -36,3 +36,29 @@ require Python 3. The independent test uses a synthetic five-board chain,
 terminates real processes, checks reconnect, completed report equivalence,
 offline receipts, clean archive restore, and interrupted job handling.
 This does not test Windows, browser control, or live graph editing.
+
+## Optional direct engine page
+
+Run graph-web instead of graph-engine, for example
+
+    target/debug/wex-sp-parity "$RUN" graph-web 60
+
+Open /demo/graph under the printed loopback origin. This opt-in process
+owns the engine and a graph-only page on an ephemeral 127.0.0.1 port.
+There is no management store, vault API, or external bind on this page.
+Use a trusted machine and directory. Local native clients are trusted.
+The page submits a synthetic 100-cell pulse, remembers the task ID in
+this origin, and can also look up an ID manually. Closing the page does
+not stop the process. To attach management use serve-engine on the same
+directory. Never run two engines for one directory.
+
+A positive round delay (1–1000 ms) enables interactive operation. POST
+/demo/v1/graph-tasks/{id}/control with the current control revision and
+action pause, step or resume. As on submission use same-origin JSON and
+the demo marker. A 202 reserves that revision, poll until the engine
+confirms the new phase. A stale revision or invalid transition returns
+409. A step finishes exactly one round, then pauses or finishes the task.
+Batch mode (zero delay) cannot be controlled. This is not a checkpoint:
+losing a paused engine interrupts the task. No changes to graph structure
+or weights are accepted. Interactive mode persists progress every round,
+so use batch mode for throughput measurements.
