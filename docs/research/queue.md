@@ -73,3 +73,31 @@ research-export 也支持旧清单。可选一个状态 completed、failed 或 i
 筛选文件最多 256 KiB。all 中的 1 至 64 个条件必须同时满足。cell 必须在模板观察点中。metric 支持 minimum、maximum、mean、last。lower 和 upper 是包含两端的有限数值区间。可选 max_clipped 限制整张图在所有轮次的削顶总次数。筛选不对命中项作机制判断。
 
 graph-compare 在同一目录中读取两个已完成任务，按观察点名称对齐，要求轮数和观察点集合相同。末尾参数为非负绝对容差。每个观察点列出最大绝对差 max_abs_delta、首个超差轮次 first_difference（从 1 开始，无则为 null）及超差轮数 differing_rounds。示例中最大差为 3，首轮超差。差值等于容差时视为通过。命令成功表示已完成比对，脚本应读取 within_tolerance 判断全部信号是否在容差内。削顶次数按左右顺序单列，不参与判定。相同信号不代表快照或内部状态相同。
+
+## 跨目录批量对照与候选复验
+
+沿用上面的 grid 目录和成功导出的 candidates.jsonl。回放直接调用本地计算内核，不需要启动 graph-engine。单个候选也可以用只有一行的文件。
+
+```sh
+"$bin" "$run" research-replay grid < "$run/candidates.jsonl"
+```
+
+输入为 research-select 或 research-export completed 的原始 JSONL，至少一行，每行含换行最多 4 MiB。允许跳号，序号必须严格递增。程序按序号核对清单、归档批次和原任务，逐行核对快照、编辑历史和统计值，再从第一轮重算。要保留原目录，单独的候选文件不足以验证原始逐轮结果。
+
+标准输出每行给出 index、id、verified 和逐观察点差异。verified 要求整个报告一致，含削顶次数。数值不一致时继续检查其余候选，最后以非零状态退出。标准错误输出 checked 和 mismatches。输入无效或原始记录不完整时立即报错，之前输出可能不完整。请将 checked 与计划复验的候选数核对，程序无法判断是否漏传了某一行。
+
+以下用同一份四项合成清单在第二个独立目录中建立对照组。
+
+```sh
+other="$(mktemp -d)"
+"$bin" "$other" research-create control < docs/research/grid.json
+"$bin" "$other" graph-engine &
+worker=$!
+"$bin" "$other" research-run control
+kill "$worker"
+"$bin" "$run" research-compare grid "$other" control 0
+```
+
+research-compare 按全局序号配对，允许不同批次大小。两边项数必须相同，每对必须已完成且观察点集合和轮数一致。自行确认两份清单的枚举顺序有可比性。程序不会按参数重新排序。标准输出逐项列出两边 ID、快照是否相同 same_snapshot、编辑记录是否相同 same_edits 以及 graph-compare 的信号差异。标准错误汇总 compared 和超差项数 outside_tolerance。存在信号差异仍可成功完成比对，超差统计只针对信号。遇到无法配对的记录以非零状态退出，不应把部分输出当作完整结果。
+
+两个命令只读原实验目录，每侧仅缓存当前批次的核对结果，不会自动提交任务或保存进度。大规模运行和性能验证由用户安排。

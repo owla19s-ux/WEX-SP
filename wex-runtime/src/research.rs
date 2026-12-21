@@ -139,9 +139,7 @@ fn open_plan(tasks: &GraphTasks, id: &str, create: bool) -> io::Result<Plan> {
 }
 
 pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io::Result<()> {
-    if !cfg!(target_os = "linux") || !valid(id) || id.len() > 40 {
-        return Err(io::Error::other("expected a Linux research ID of 1 to 40 characters"));
-    }
+    check_id(id)?;
     let export = matches!(op, "research-export" | "research-select");
     if !matches!(filter, None | Some("completed" | "failed" | "interrupted")) {
         return Err(io::Error::other("expected completed, failed or interrupted"));
@@ -199,14 +197,19 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io
 fn export_case(tasks: &GraphTasks, index: u64, case: &Value) -> io::Result<Value> {
     let id = case["id"].as_str().ok_or_else(bad)?;
     let record = tasks.read(id)?.ok_or_else(bad)?;
+    export_record(&record, index, &case["status"])
+}
+
+fn export_record(record: &Record, index: u64, status: &Value) -> io::Result<Value> {
+    let id = &record.id;
     let snapshot: Value = serde_json::from_str(&record.snapshot)?;
     let mut row = json!({"index": index, "id": id, "snapshot": snapshot,
-                         "status": case["status"], "edits": record.edits});
-    match record.state {
+                         "status": status, "edits": record.edits});
+    match &record.state {
         State::Completed(report) => {
             let mut stats = Vec::new();
-            for obs in report.observations {
-                let values = obs.signal;
+            for obs in &report.observations {
+                let values = &obs.signal;
                 if values.is_empty() || values.len() != report.rounds { return Err(bad()); }
                 stats.push(json!({
                     "cell": obs.cell,
@@ -284,9 +287,7 @@ impl Selection {
 }
 
 pub(crate) fn compare(dir: &str, left: &str, right: &str, tolerance: &str) -> io::Result<()> {
-    let tolerance = tolerance.parse::<f64>().ok()
-        .filter(|t| t.is_finite() && *t >= 0.0)
-        .ok_or_else(|| io::Error::other("expected finite nonnegative absolute tolerance"))?;
+    let tolerance = parse_tolerance(tolerance)?;
     let tasks = GraphTasks::open(Path::new(dir))?;
     let read = |id: &str| -> io::Result<Report> {
         let record = tasks.read(id)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
@@ -374,4 +375,134 @@ mod tests {
         b.rounds += 1;
         assert!(compare_reports(&a, &b, 0.).is_err());
     }
+}
+
+fn check_id(id: &str) -> io::Result<()> {
+    if !cfg!(target_os = "linux") || !valid(id) || id.len() > 40 {
+        return Err(io::Error::other("expected a Linux research ID of 1 to 40 characters"));
+    }
+    Ok(())
+}
+
+fn parse_tolerance(tolerance: &str) -> io::Result<f64> {
+    tolerance.parse::<f64>().ok()
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .ok_or_else(|| io::Error::other("expected finite nonnegative absolute tolerance"))
+}
+
+// Keep just one reconciled batch per directory. No lock is held while reading
+// another directory, writing output or recomputing a candidate.
+struct Results<'a> {
+    tasks: GraphTasks,
+    id: &'a str,
+    plan: Plan,
+    total: u64,
+    batch: Value,
+}
+
+impl<'a> Results<'a> {
+    fn open(dir: &str, id: &'a str) -> io::Result<Self> {
+        check_id(id)?;
+        let tasks = GraphTasks::open(Path::new(dir))?;
+        let plan = open_plan(&tasks, id, false)?;
+        let total = plan.count()?;
+        Ok(Self { tasks, id, plan, total, batch: Value::Null })
+    }
+
+    fn completed(&mut self, index: u64) -> io::Result<Record> {
+        if index >= self.total {
+            return Err(io::Error::other("candidate index outside plan"));
+        }
+        let offset = index % self.plan.batch_size;
+        let start = index - offset;
+        let batch_id = format!("{}-{start}", self.id);
+        if self.batch["id"].as_str() != Some(batch_id.as_str()) {
+            let len = self.plan.batch_size.min(self.total - start);
+            let body = self.plan.body(start, len)?;
+            self.batch = batch::reconcile(&self.tasks, &batch_id, Some(&body), false)?;
+            if self.batch["finished"] != true {
+                return Err(io::Error::other(format!("unfinished batch {batch_id}")));
+            }
+        }
+        let case = &self.batch["cases"][offset as usize];
+        let id = case["id"].as_str().ok_or_else(bad)?;
+        let record = self.tasks.read(id)?.ok_or_else(bad)?;
+        if case["status"] != "completed" || !matches!(&record.state, State::Completed(_)) {
+            return Err(io::Error::other(format!("expected completed task {id}")));
+        }
+        Ok(record)
+    }
+}
+
+pub(crate) fn compare_plans(dir: &str, id: &str, other: &str, other_id: &str,
+                            tolerance: &str) -> io::Result<()> {
+    let tolerance = parse_tolerance(tolerance)?;
+    let mut left = Results::open(dir, id)?;
+    let mut right = Results::open(other, other_id)?;
+    if left.total != right.total {
+        return Err(io::Error::other("plans have different case counts"));
+    }
+    let mut differences = 0u64;
+    for index in 0..left.total {
+        let a = left.completed(index)?;
+        let b = right.completed(index)?;
+        let (State::Completed(x), State::Completed(y)) = (&a.state, &b.state) else {
+            return Err(bad());
+        };
+        let mut row = compare_reports(x, y, tolerance)?;
+        row["index"] = json!(index);
+        row["left"] = json!(a.id);
+        row["right"] = json!(b.id);
+        row["same_snapshot"] = json!(a.snapshot == b.snapshot);
+        row["same_edits"] = json!(json!(a.edits) == json!(b.edits));
+        if row["within_tolerance"] != true { differences += 1; }
+        writeln!(io::stdout().lock(), "{row}")?;
+    }
+    eprintln!("{}", json!({"compared": left.total, "outside_tolerance": differences}));
+    Ok(())
+}
+
+pub(crate) fn replay(dir: &str, id: &str) -> io::Result<()> {
+    use std::io::BufRead;
+    let mut source = Results::open(dir, id)?;
+    let mut input = io::stdin().lock();
+    let mut line = Vec::new();
+    let mut last = None;
+    let mut checked = 0u64;
+    let mut mismatches = 0u64;
+    loop {
+        line.clear();
+        if (&mut input).take(LIMIT + 1).read_until(b'\n', &mut line)? == 0 { break; }
+        if line.len() as u64 > LIMIT {
+            return Err(io::Error::other("candidate line exceeds 4 MiB"));
+        }
+        let candidate: Value = serde_json::from_slice(&line)?;
+        let index = candidate["index"].as_u64().ok_or_else(bad)?;
+        if last.is_some_and(|n| index <= n) {
+            return Err(io::Error::other("expected strictly increasing candidate indices"));
+        }
+        last = Some(index);
+        let mut record = source.completed(index)?;
+        if candidate != export_record(&record, index, &json!("completed"))? {
+            return Err(io::Error::other(format!("candidate differs from source at index {index}")));
+        }
+        let State::Completed(original) = &record.state else { return Err(bad()) };
+        if record.edits.len() > 256 || record.checkpoint.is_some() {
+            return Err(io::Error::other("invalid replay history"));
+        }
+        let actual = run_job(&record.snapshot, None, &mut record.edits, |_, _, _, _, _| {})
+            .map_err(io::Error::other)?;
+        let verified = original == &actual;
+        let mut row = compare_reports(original, &actual, 0.0)?;
+        row["index"] = json!(index);
+        row["id"] = json!(record.id);
+        row["verified"] = json!(verified);
+        writeln!(io::stdout().lock(), "{row}")?;
+        checked += 1;
+        if !verified { mismatches += 1; }
+    }
+    if checked == 0 { return Err(io::Error::other("no candidates supplied")); }
+    eprintln!("{}", json!({"checked": checked, "mismatches": mismatches}));
+    if mismatches != 0 { return Err(io::Error::other("replay mismatch")); }
+    Ok(())
 }

@@ -259,3 +259,50 @@ with tempfile.TemporaryDirectory() as folder:
     call("graph-compare","grid-0-01","missing","0",fail=True)
     assert before == {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
     print("PASS read-only selection, cross-batch comparison, tolerance and invalid queries")
+
+    def replay(candidates, fail=False):
+        data = "".join(json.dumps(row)+"\n" for row in candidates)
+        p = subprocess.run([binary, root, "research-replay", "grid"], input=data,
+                           text=True, capture_output=True, timeout=5)
+        assert (p.returncode != 0) == fail, p.stderr
+        return [json.loads(line) for line in p.stdout.splitlines()]
+
+    candidates = select(query)
+    verified = replay(candidates)
+    assert [v["index"] for v in verified] == [2,3] and all(v["verified"] for v in verified)
+    assert replay(rows[:1]) == replay(rows)[:1]
+    for invalid in [[], candidates[::-1], candidates*2, [dict(rows[0],index=4)],
+                    [dict(rows[0],snapshot={})], [dict(rows[0],extra=1)]]:
+        replay(invalid, fail=True)
+    with tempfile.TemporaryDirectory() as other:
+        def cross(tolerance="0", fail=False):
+            p = subprocess.run([binary, root, "research-compare", "grid", other, "alternate", tolerance],
+                               capture_output=True,text=True,timeout=5)
+            assert (p.returncode != 0) == fail, p.stderr
+            return [json.loads(line) for line in p.stdout.splitlines()]
+
+        subprocess.run([binary,other,"research-create","alternate"],check=True,timeout=5,
+                       input=json.dumps(dict(grid,batch_size=2,amounts=[1,3])).encode())
+        cross(fail=True)
+        worker = subprocess.Popen([binary,other,"graph-engine"])
+        try:
+            subprocess.run([binary,other,"research-run","alternate"],check=True,timeout=5)
+        finally:
+            worker.kill()
+            worker.wait()
+        right = {p.name:p.read_bytes() for p in Path(other).iterdir() if p.is_file()}
+        pairs = cross()
+        assert [p["within_tolerance"] for p in pairs] == [True,False,True,False]
+        assert [p["same_snapshot"] for p in pairs] == [True,False,True,False]
+        assert pairs[-1]["right"] == "alternate-2-02" and pairs[-1]["left"] == "grid-3-01"
+        assert all(p["within_tolerance"] for p in cross("1"))
+        cross("NaN",fail=True)
+        assert right == {p.name:p.read_bytes() for p in Path(other).iterdir() if p.is_file()}
+    assert before == {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
+    # Keep the aggregate statistics unchanged while altering the original trace.
+    path = root / "graph-v1-grid-0-01.json"
+    changed = json.loads(path.read_bytes())
+    changed["state"]["Completed"]["observations"][0]["signal"] = [0,1,0]
+    path.write_text(json.dumps(changed))
+    assert replay(rows[:1],fail=True)[0]["verified"] is False
+    print("PASS cross-directory 3+1 vs 2+2, candidate replay, tamper checks and full trace verification")

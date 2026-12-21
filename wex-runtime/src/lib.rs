@@ -8,8 +8,12 @@ pub mod vault;
 /// Shared CLI dispatch for the standalone runtime and the service compatibility entry point.
 pub fn command(args: &[String]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput,
-        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-step ID | research-run ID | research-status ID | research-export ID [STATUS] | research-select ID | graph-compare LEFT RIGHT TOLERANCE | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
+        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-step ID | research-run ID | research-status ID | research-export ID [STATUS] | research-select ID | research-replay ID | research-compare ID OTHER_DIR OTHER_ID TOLERANCE | graph-compare LEFT RIGHT TOLERANCE | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
     match args {
+        [dir, op, id] if op == "research-replay" =>
+            return graph_store::research::replay(dir, id),
+        [dir, op, id, other, other_id, tolerance] if op == "research-compare" =>
+            return graph_store::research::compare_plans(dir, id, other, other_id, tolerance),
         [dir, op, left, right, tolerance] if op == "graph-compare" =>
             return graph_store::research::compare(dir, left, right, tolerance),
         [dir, op, id, filter @ ..] if op == "research-export" && filter.len() <= 1 =>
