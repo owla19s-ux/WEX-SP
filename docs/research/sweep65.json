@@ -1,0 +1,39 @@
+{
+  "generator": "random-v1",
+  "order": "seed-fastest",
+  "base": {
+    "format": "input-graph-v1",
+    "input": {
+      "random": 11
+    },
+    "nodes": [
+      "a"
+    ],
+    "edges": [],
+    "observers": [
+      "a"
+    ],
+    "source": "a",
+    "route": "copy",
+    "rounds": 40,
+    "amount": 1,
+    "parameters": {
+      "gains": [
+        1
+      ],
+      "retain": 0,
+      "threshold": 0
+    }
+  },
+  "amounts": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "seed": 11,
+  "seeds": 13,
+  "budget": 65,
+  "batch_size": 64
+}

@@ -1,5 +1,7 @@
 # Independent graph runner (Linux prototype)
 
+[Linux 离线实验队列与 65 项样例](../docs/research/queue.md)
+
 Use a new, trusted local directory for each experiment set. Keep it separate
 from the archive directory. Use the same binary version for both processes.
 This mode uses local files and advisory locking. The default graph-engine mode adds no network listener

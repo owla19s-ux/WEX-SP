@@ -94,6 +94,17 @@ pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()>
 }
 
 pub fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Result<serde_json::Value> {
+    let value = reconcile(tasks, id, body, body.is_some())?;
+    if value.is_null() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "unknown batch"));
+    }
+    Ok(value)
+}
+
+// A read-only caller can also supply expected snapshots for identity checks.
+pub(super) fn reconcile(tasks: &GraphTasks, id: &str, body: Option<&str>, submit: bool)
+    -> io::Result<serde_json::Value>
+{
     if !valid(id) || id.len() > 61 || !cfg!(target_os = "linux") {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -118,6 +129,7 @@ pub fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Re
             }
             old
         }
+        (None, _) if !submit => return Ok(serde_json::Value::Null),
         (None, None) => return Err(io::Error::new(io::ErrorKind::NotFound, "unknown batch")),
         (None, Some(batch)) => {
             if busy || tasks.slot().try_exists()? {

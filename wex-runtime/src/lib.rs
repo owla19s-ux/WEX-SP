@@ -10,6 +10,8 @@ pub fn command(args: &[String]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput,
         "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
     match args {
+        [dir, op, id] if matches!(op.as_str(), "research-create" | "research-run" | "research-step" | "research-status") =>
+            return graph_store::research::command(dir, op, id),
         [dir, op, id] if op == "graph-batch" || op == "graph-batch-status" =>
             return graph_store::batch_command(dir, id, op == "graph-batch-status"),
         [dir, op, source, target] if op == "graph-recover" =>

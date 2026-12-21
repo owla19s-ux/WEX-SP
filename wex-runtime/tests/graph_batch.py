@@ -123,3 +123,65 @@ with tempfile.TemporaryDirectory() as folder:
         else:
             result(1).unlink()
     print("PASS damaged batch result path cannot skip a reserved case")
+
+
+def sweep(restart):
+    global root
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        spec = json.loads((Path(__file__).resolve().parents[2] / "docs/research/sweep65.json").read_bytes())
+        for change in [dict(budget=64), dict(seed=2**32-1), dict(seeds=0),
+                       dict(extra=True), dict(batch_size=65), dict(seeds=2**64-1)]:
+            call("research-create", "demo", body=dict(spec, **change), fail=True)
+        call("research-create", "demo", body=spec)
+        call("research-create", "demo", body=spec)
+        call("research-create", "demo", body=dict(spec, seed=12), fail=True)
+        manifest = root / "research-demo.json"
+        saved = manifest.read_bytes()
+        manifest.write_bytes(saved.replace(b'"budget":65', b'"budget":66'))
+        call("research-step", "demo", fail=True)
+        manifest.write_bytes(saved)
+        assert call("research-status","demo")["submitted"] == 0
+        assert not (root / ".graph-batch.json").exists()
+        if restart:
+            tmp = root / ".graph-batch.tmp"
+            tmp.mkdir()
+            call("research-step","demo",fail=True)
+            tmp.rmdir()
+            call("research-step","demo")
+            worker = subprocess.Popen([binary,root,"graph-engine"])
+            try:
+                wait(lambda: (root/"graph-batch-demo-0.json").exists())
+            finally:
+                worker.kill()
+                worker.wait()
+            assert call("research-status","demo")["completed"] == 64
+            subprocess.run([binary,root,"research-step","demo"],stdout=subprocess.DEVNULL,
+                           check=True,timeout=5)
+            assert call("research-step","demo")["submitted"] == 65
+        start = time.monotonic()
+        worker = subprocess.Popen([binary,root,"graph-engine"])
+        try:
+            summary = call("research-run","demo")
+        finally:
+            worker.kill()
+            worker.wait()
+        if not restart:
+            import resource
+            elapsed = time.monotonic()-start
+            size = sum(p.stat().st_size for p in root.iterdir() if p.is_file())
+            print(f"sweep65 seconds={elapsed:.4f} bytes={size} max_child_kib={resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}",flush=True)
+        assert summary == call("research-run","demo") == call("research-status","demo")
+        assert summary["finished"] and summary["completed"] == 65
+        assert len(list(root.glob("graph-v1-*.json"))) == 65
+        results = []
+        for i in range(65):
+            task = f"demo-{i//64*64}-{i%64+1:02}"
+            record = json.loads((root/f"graph-v1-{task}.json").read_bytes())
+            snap = json.loads(record["snapshot"])
+            assert snap["amount"] == i//13+1 and snap["input"]["random"] == 11+i%13
+            results.append(call("graph-result",task))
+        return summary,results
+
+
+assert sweep(False) == sweep(True)
