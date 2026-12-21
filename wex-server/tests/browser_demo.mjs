@@ -270,6 +270,24 @@ try {
     assert.ok(await round()>beforeRound);
     await click("pause");
     await phase("paused");
+    async function checkTaskSwitch(keys) {
+        assert.equal(await evalPage(`(()=>{
+            const field=document.querySelector("#task");
+            const old=field.value;
+            const disabled=()=>${JSON.stringify(keys)}.every(k=>document.getElementById(k).disabled);
+            const change=value=>{
+                field.value=value;
+                field.dispatchEvent(new Event("input",{bubbles:true}));
+            };
+            const enabled=()=>${JSON.stringify(keys)}.every(k=>!document.getElementById(k).disabled);
+            const initial=enabled();
+            change("different-task");
+            const guarded=disabled();
+            change(old);
+            return initial && guarded && enabled();
+        })()`),true);
+    }
+    await checkTaskSwitch(["apply","step","resume"]);
     const paused = await round();
     await pause(200);
     assert.equal(await round(),paused);
@@ -316,6 +334,7 @@ try {
     await evalPage('document.querySelector("#task").value="before-loss"');
     await click("open");
     await phase("interrupted");
+    await checkTaskSwitch(["recover"]);
     assert.equal(await evalPage('document.querySelector("#checkpoint").textContent'),"已保存至第 "+savedRound+" 轮");
     await evalPage('document.querySelector("#target").value="after-loss"');
     await click("recover");
