@@ -225,3 +225,31 @@ round count, bounded by the existing 1000-round limit. Gain edits do not
 consume draws. Pulse formats continue to reject the input field.
 The HTTP result tag is input-graph-http-result-v1. Choose the periodic
 or seeded five-board preset on the synthetic page to inspect the traces.
+
+## Durable sequential graph batches (Linux)
+
+With an existing trusted runtime directory, submit a sweep on stdin.
+Start graph-engine once in another terminal, before or after submission.
+
+    target/debug/wex-sp-parity "$RUN" graph-batch scan <<'JSON'
+    {"base":{"format":"input-graph-v1","input":{"random":11},"nodes":["a"],"edges":[],"source":"a","route":"copy","rounds":100,"amount":1,"observers":["a"],"parameters":{"gains":[1],"retain":0,"threshold":0}},"cases":[{},{"seed":42},{"amount":2},{"parameters":{"gains":[-1],"retain":0,"threshold":0}}]}
+    JSON
+    target/debug/wex-sp-parity "$RUN" graph-engine
+    target/debug/wex-sp-parity "$RUN" graph-batch-status scan
+
+Batch IDs use the task alphabet with at most 61 characters. Cases get
+scan-01 through scan-04 here. Each inherits the original base independently.
+The base accepts fixed-pulse-v1, fixed-pulse-v2 or input-graph-v1. A seed
+requires a random input. Override parameters as a complete object. All
+cases are validated before admission. Limits are 1–64 cases, 256 KiB
+input and 1 MiB total expanded snapshot bytes. There is one active batch
+and one engine slot per runtime. No new listener or parallel workers.
+
+A retry with the same ID and expanded snapshots returns existing status.
+Conflicting IDs and new submissions while busy fail. A finished batch
+can include interrupted or failed cases. Read each case status. After
+engine loss, restart graph-engine to finalize the interrupted case and
+drain the rest. Use graph-recover with a new ID once the batch finishes.
+Each completed case uses the ordinary graph result and archive commands.
+Keep all runtime records and manifests together. External file deletion
+is unsupported. The checksum detects accidental manifest damage only.

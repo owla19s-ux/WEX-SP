@@ -1,0 +1,139 @@
+//! One durable ordered queue per trusted Linux runtime. The engine derives
+//! progress from published task records, so there is no second progress log.
+use super::*;
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    id: String,
+    snapshots: Vec<String>,
+    checksum: u64,
+}
+
+impl Batch {
+    fn digest(&self) -> io::Result<u64> {
+        let bytes = serde_json::to_vec(&("graph-batch-v1", &self.id, &self.snapshots))?;
+        Ok(bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+        }))
+    }
+
+    fn load(path: &Path) -> io::Result<Option<Self>> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+            Ok(m) if m.is_file() && m.len() <= LIMIT => (),
+            _ => return Err(invalid()),
+        }
+        let batch: Self = serde_json::from_slice(&fs::read(path)?)?;
+        if !valid(&batch.id) || batch.id.len() > 61 || !(1..=64).contains(&batch.snapshots.len())
+            || batch.digest()? != batch.checksum {
+            return Err(io::Error::other("invalid batch manifest"));
+        }
+        Ok(Some(batch))
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (String, &String)> {
+        self.snapshots.iter().enumerate().map(|(n, s)| (format!("{}-{:02}", self.id, n+1), s))
+    }
+}
+
+impl GraphTasks {
+    fn batch_path(&self) -> PathBuf { self.root.join(".graph-batch.json") }
+
+    fn finished_batch(&self, id: &str) -> PathBuf {
+        self.root.join(format!("graph-batch-{id}.json"))
+    }
+
+    pub(super) fn batch_active(&self) -> io::Result<bool> {
+        self.batch_path().try_exists()
+    }
+
+    // Called only under the directory guard when the engine slot is empty.
+    pub(super) fn next_case(&self) -> io::Result<Option<Record>> {
+        let Some(batch) = Batch::load(&self.batch_path())? else { return Ok(None) };
+        for (id, snapshot) in batch.entries() {
+            if self.path(&id).try_exists()? { continue; }
+            return Ok(Some(Record {
+                id, snapshot: snapshot.clone(), engine: engine_for(snapshot).into(),
+                state: State::Queued, checkpoint: None, edits: Vec::new(),
+            }));
+        }
+        let dest = self.finished_batch(&batch.id);
+        if dest.try_exists()? { return Err(io::Error::other("batch manifest conflict")); }
+        fs::rename(self.batch_path(), dest)?;
+        File::open(&self.root)?.sync_all()?;
+        Ok(None)
+    }
+}
+
+pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()> {
+    if !valid(id) || id.len() > 61 || !cfg!(target_os = "linux") {
+        return Err(io::Error::other("expected a Linux batch ID of 1 to 61 characters"));
+    }
+    let tasks = GraphTasks::open(Path::new(dir))?;
+    let request = if status { None } else {
+        let mut raw = String::new();
+        io::stdin().take(graph::MAX_CONFIG_BYTES as u64 + 1).read_to_string(&mut raw)?;
+        let snapshots = graph::batch_snapshots(&raw).map_err(io::Error::other)?;
+        let mut batch = Batch { id: id.into(), snapshots, checksum: 0 };
+        batch.checksum = batch.digest()?;
+        Some(batch)
+    };
+    let _guard = tasks.guard()?;
+    let active = Batch::load(&tasks.batch_path())?;
+    let done = Batch::load(&tasks.finished_batch(id))?;
+    let finished = done.is_some();
+    let busy = active.is_some();
+    let existing = done.or_else(|| active.filter(|b| b.id == id));
+    let fresh = existing.is_none();
+    let batch = match (existing, request) {
+        (Some(old), input) => {
+            if old.id != id || input.as_ref().is_some_and(|b| b != &old) {
+                return Err(io::Error::other("batch identity conflict"));
+            }
+            old
+        }
+        (None, None) => return Err(io::Error::other("unknown batch")),
+        (None, Some(batch)) => {
+            if busy || tasks.slot().try_exists()? {
+                return Err(io::Error::other("graph runtime busy"));
+            }
+            for (case, _) in batch.entries() {
+                if tasks.path(&case).try_exists()? {
+                    return Err(io::Error::other("batch task ID already exists"));
+                }
+            }
+            let tmp = tasks.root.join(".graph-batch.tmp");
+            match fs::remove_file(&tmp) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => (),
+            }
+            let mut file = File::create_new(&tmp)?;
+            file.write_all(&serde_json::to_vec(&batch)?)?;
+            file.sync_all()?;
+            fs::rename(tmp, tasks.batch_path())?;
+            File::open(&tasks.root)?.sync_all()?;
+            batch
+        }
+    };
+    let mut cases = Vec::new();
+    for (case, snapshot) in batch.entries() {
+        let state = match tasks.lookup(&case)? {
+            Some(r) if r.snapshot != *snapshot => return Err(io::Error::other("case snapshot conflict")),
+            Some(r) => match r.state {
+                State::Completed(_) => "completed",
+                State::Failed(ref reason) if reason == "graph_interrupted" => "interrupted",
+                State::Failed(_) => "failed",
+                State::Running { .. } => "running",
+                _ => "queued",
+            },
+            None if finished => return Err(io::Error::other("missing batch result")),
+            None => "queued",
+        };
+        cases.push(serde_json::json!({"id":case,"status":state}));
+    }
+    drop(_guard);
+    println!("{}", serde_json::json!({"id":id,"new":fresh,"finished":finished,"cases":cases}));
+    Ok(())
+}

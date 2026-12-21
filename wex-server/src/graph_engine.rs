@@ -67,8 +67,12 @@ impl GraphTasks {
         File::open(&self.root)?.sync_all()
     }
     fn claim(&self) -> io::Result<Option<Record>> {
-        let Some(mut job) = self.load(self.slot())? else {
-            return Ok(None);
+        let mut job = match self.load(self.slot())? {
+            Some(job) => job,
+            None => match self.next_case()? {
+                Some(case) => case,
+                None => return Ok(None),
+            },
         };
         match job.state {
             State::Queued => {
@@ -173,6 +177,12 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
             let _guard = tasks.guard()?;
             tasks.write_to(&job, tasks.slot())?;
             tasks.publish(&job)?;
+            // Already holding the directory guard. Drain admitted work without
+            // the idle polling delay between short experiments.
+            if tasks.batch_active()? {
+                next = tasks.claim()?;
+                continue;
+            }
         }
         thread::sleep(Duration::from_millis(100));
         let _guard = tasks.guard()?;
@@ -341,7 +351,7 @@ impl GraphTasks {
     }
     let tasks = self;
     let _guard = tasks.guard()?;
-    if tasks.load(tasks.slot())?.is_some() {
+    if tasks.batch_active()? || tasks.load(tasks.slot())?.is_some() {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "slot occupied; finalize interrupted work first"));
     }
     if tasks.load(tasks.path(target))?.is_some() {

@@ -178,7 +178,7 @@ impl GraphTasks {
             File::open(&self.root)?.sync_all()?;
             return Ok((r, false));
         }
-        if self.active.len() >= MAX_ACTIVE {
+        if self.active.len() >= MAX_ACTIVE || self.batch_active()? {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let r = Record {
@@ -348,6 +348,10 @@ pub(crate) fn export(vault: &str, key: &str) -> io::Result<()> {
     println!("{}", serde_json::to_string(&archive)?);
     Ok(())
 }
+
+#[path = "graph_batch.rs"]
+mod batch;
+pub(crate) use batch::batch_command;
 
 #[path = "graph_engine.rs"]
 mod engine;

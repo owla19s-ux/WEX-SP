@@ -12,7 +12,7 @@ const MAX_ROUNDS: usize = 1_000;
 const MAX_WATCHES: usize = 32;
 const SIGNAL_LIMIT: f64 = 1_000_000_000.0;
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 enum Format {
     #[serde(rename = "fixed-pulse-v1")]
     FixedPulseV1,
@@ -22,7 +22,7 @@ enum Format {
     InputGraph,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Input {
     Periodic(u32),
@@ -37,14 +37,14 @@ fn next_seed(seed: u32) -> u32 {
     seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Route {
     Copy,
     Split,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Edge {
     from: String,
@@ -52,11 +52,11 @@ struct Edge {
     weight: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Spec {
     format: Format,
-    #[serde(default, deserialize_with = "input_source")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "input_source")]
     input: Option<Input>,
     nodes: Vec<String>,
     edges: Vec<Edge>,
@@ -65,11 +65,11 @@ struct Spec {
     amount: f64,
     rounds: usize,
     observers: Vec<String>,
-    #[serde(default, deserialize_with = "parameters")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "parameters")]
     parameters: Option<Parameters>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Parameters {
     gains: Vec<f64>,
@@ -165,6 +165,16 @@ pub fn run_edited(
     edits: &mut Vec<GainEdit>,
     mut after: impl FnMut(usize, &[f64], &Report, &mut Vec<GainEdit>),
 ) -> Result<Report, Error> {
+    evaluate(config, saved, edits, &mut after, false)
+}
+
+fn evaluate(
+    config: &str,
+    saved: Option<Checkpoint>,
+    edits: &mut Vec<GainEdit>,
+    mut after: impl FnMut(usize, &[f64], &Report, &mut Vec<GainEdit>),
+    validate_only: bool,
+) -> Result<Report, Error> {
     if config.len() > MAX_CONFIG_BYTES {
         return Err(Error::Invalid("specification is too large"));
     }
@@ -232,6 +242,8 @@ pub fn run_edited(
         watch_indices.push(i);
         report.observations.push(Observation { cell: id, signal: Vec::with_capacity(rounds) });
     }
+
+    if validate_only { return Ok(report); }
 
     let (start, mut prev) = if let Some(cp) = saved {
         let valid = |x: &f64| x.is_finite() && x.abs() <= SIGNAL_LIMIT;
@@ -435,4 +447,53 @@ mod parameters_v2 {
         input["parameters"] = json!(null);
         assert!(run(&input.to_string()).is_err());
     }
+}
+
+/// Expand an ordered list of independent overrides. Validate every snapshot
+/// before admitting any work. Missing values inherit the base, null is invalid.
+pub fn batch_snapshots(json: &str) -> Result<Vec<String>, Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Batch {
+        base: Spec,
+        cases: Vec<Case>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Case {
+        #[serde(default, deserialize_with = "field")]
+        seed: Option<u32>,
+        #[serde(default, deserialize_with = "field")]
+        amount: Option<f64>,
+        #[serde(default, deserialize_with = "parameters")]
+        parameters: Option<Parameters>,
+    }
+    fn field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+        T::deserialize(d).map(Some)
+    }
+    if json.len() > MAX_CONFIG_BYTES { return Err(Error::Invalid("batch too large")); }
+    let Batch { base, cases } = serde_json::from_str(json).map_err(Error::Spec)?;
+    if !(1..=64).contains(&cases.len()) { return Err(Error::Invalid("expected 1 to 64 cases")); }
+    let template = serde_json::to_string(&base).map_err(Error::Spec)?;
+    let check = |s: &str| evaluate(s, None, &mut Vec::new(), |_,_,_,_| {}, true).map(|_| ());
+    check(&template)?;
+    let mut snapshots = Vec::new();
+    let mut total = 0;
+    for case in cases {
+        let mut spec: Spec = serde_json::from_str(&template).map_err(Error::Spec)?;
+        if let Some(seed) = case.seed {
+            if !matches!(spec.input, Some(Input::Random(_))) {
+                return Err(Error::Invalid("seed requires a random input graph"));
+            }
+            spec.input = Some(Input::Random(seed));
+        }
+        if let Some(amount) = case.amount { spec.amount = amount; }
+        if let Some(parameters) = case.parameters { spec.parameters = Some(parameters); }
+        let snapshot = serde_json::to_string(&spec).map_err(Error::Spec)?;
+        total += snapshot.len();
+        if total > 1024 * 1024 { return Err(Error::Invalid("expanded batch exceeds 1 MiB")); }
+        check(&snapshot)?;
+        snapshots.push(snapshot);
+    }
+    Ok(snapshots)
 }
