@@ -3,6 +3,7 @@
 pub mod capacity;
 pub mod clock;
 pub mod graph;
+pub mod mechanism;
 pub mod task_receipt;
 pub mod tasks;
 pub mod vault;

@@ -4,14 +4,7 @@ use serde_json::{json, Value};
 use std::io::{self, Read};
 use wex_sp_parity::{capacity::Receiver, clock::ClockPair, graph::MAX_CONFIG_BYTES};
 
-#[derive(Deserialize)]
-#[serde(tag = "format", deny_unknown_fields)]
-enum Plan {
-    #[serde(rename = "capacity-probe-v1")]
-    Capacity { capacity: f64, depth: usize, inputs: Vec<[f64; 2]> },
-    #[serde(rename = "clock-probe-v1")]
-    Clock { inputs: Vec<[i32; 3]> },
-}
+use wex_sp_parity::mechanism::Plan;
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -74,11 +67,9 @@ fn execute() -> Result<Value, &'static str> {
     if bytes.len() > MAX_CONFIG_BYTES { return Err("plan too large"); }
     let Request { plan, until, checkpoint } = serde_json::from_slice(&bytes)
         .map_err(|_| "invalid mechanism request")?;
+    plan.validate()?;
     match plan {
         Plan::Capacity { capacity, depth, inputs } => {
-            if depth > 1000 || capacity > 1e9 || inputs.iter().flatten().any(|x| x.abs() > 1e9) {
-                return Err("capacity plan outside bounds");
-            }
             run(Receiver::new(capacity, depth)?, inputs, until, checkpoint, |state, input| {
                 let tick = state.step(input)?;
                 Ok(json!({"actual": tick.actual, "pending": tick.pending,

@@ -377,3 +377,62 @@ with pc_directory("work") as work, ExitStack() as stack:
         assert not (Path(clean) / ".graph-slot.json").exists()
         assert record("race").read_bytes() == source
     print("PASS repeated paused edits, failed writes, recovery retry, replay and clean archive")
+
+# Same control and archive paths as pulse tasks. Pause with nonempty FIFO
+# or held-high clocks, then compare every channel against a fresh run.
+for plan, channels in [
+    (dict(format="capacity-probe-v1", capacity=1, depth=2,
+          inputs=[[3, -1]] * 40), 7),
+    (dict(format="clock-probe-v1", inputs=[[i, 1, 1] for i in range(40)]), 4),
+]:
+    with pc_directory("probe") as work, ExitStack() as stack:
+        root = Path(work)
+        payload = json.dumps(plan).encode()
+        engine = launch("graph-engine", "30")
+        manager = serve()
+        request("race", payload, 202)
+        until(lambda: request("race").get("round", 0) >= 3)
+        assert command(origin, "pause", 0) == 202
+        until(lambda: request("race").get("phase") == "paused")
+        frozen = request("race")
+        assert not frozen["gain_enabled"]
+        assert len(frozen["checkpoint_signals"]) == channels
+        if channels == 7:
+            assert frozen["checkpoint_signals"]["actual_2"] == -0.25
+        else:
+            assert frozen["checkpoint_signals"]["rising_1"] == 0
+        assert command(origin, "step", frozen["revision"]) == 202
+        until(lambda: request("race").get("phase") == "paused")
+        stepped = request("race")
+        assert stepped["checkpoint_round"] == frozen["round"] + 1
+        stop(engine)
+        engine = launch("graph-engine")
+        until(record("race").exists)
+        source = record("race").read_bytes()
+        damaged = json.loads(source)
+        memory = damaged["checkpoint"]["memory"]
+        if channels == 7:
+            memory["capacity"]["transit"][0] = 0
+        else:
+            memory["clock"]["previous"][0] = False
+        record("race").write_text(json.dumps(damaged))
+        post("recover", {"target":"restart"}, 422)
+        record("race").write_bytes(source)
+        post("recover", {"target":"restart"}, 202)
+        until(record("restart").exists)
+        recovered = request("restart/result")
+        assert recovered["format"] == "mechanism-http-result-v1"
+        request("continuous", payload, 202)
+        until(record("continuous").exists)
+        assert recovered["result"] == request("continuous/result")["result"]
+        assert record("race").read_bytes() == source
+        request("bad", json.dumps(dict(plan, unsupported=1)).encode(), 202)
+        until(record("bad").exists)
+        assert request("bad")["error"] == "invalid_graph_spec"
+        stop(manager)
+        with pc_directory("vault") as vault, pc_directory("clean") as clean:
+            cli(vault, "graph-archive", work, "trial", "restart")
+            blob = cli(vault, "graph-export", "trial.restart")
+            cli(clean, "graph-import", data=blob)
+            assert cli(clean, "graph-export", "trial.restart") == blob
+        print("PASS mechanism pause, step, corruption, restart and archive", plan["format"])

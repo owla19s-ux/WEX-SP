@@ -11,7 +11,7 @@ pub(super) use disk::GraphTasks;
 use disk::{Record, State as Phase};
 use serde_json::json;
 use std::io::ErrorKind;
-use wex_sp_parity::{graph, task_receipt::Outcome};
+use wex_sp_parity::task_receipt::Outcome;
 
 fn unavailable() -> Reply {
     fault(Code::INTERNAL_SERVER_ERROR, "graph_store_unavailable")
@@ -53,13 +53,21 @@ fn response(r: &Record, result: bool, mut code: Code) -> Reply {
     if let Some(saved) = &r.checkpoint {
         value["checkpoint_round"] = json!(saved.frame.round);
     }
+    if r.is_probe() {
+        if let Some(saved) = &r.checkpoint {
+            value["checkpoint_signals"] = json!(saved.frame.report.observations.iter()
+                .zip(&saved.frame.values).map(|(o, v)| (&o.cell, v))
+                .collect::<std::collections::BTreeMap<_, _>>());
+        }
+    }
     if let Phase::Failed(reason) = &r.state {
         value["error"] = json!(reason)
     }
     if result {
         if let Some(handoff) = outcome.result(&r.id) {
             value["result"] = json!(handoff.value);
-            value["format"] = json!("fixed-pulse-http-result-v1");
+            value["format"] = if r.is_probe() { json!("mechanism-http-result-v1") }
+                else { json!("fixed-pulse-http-result-v1") };
         } else {
             code = Code::CONFLICT
         }
@@ -107,7 +115,7 @@ pub(super) async fn submit(
         }
         tokio::task::spawn_blocking(move || {
             let api = api;
-            job.state = match std::panic::catch_unwind(|| graph::run(&job.snapshot)) {
+            job.state = match std::panic::catch_unwind(|| disk::run_job(&job.snapshot, None, &mut Vec::new(), |_, _, _, _, _| {})) {
                 Ok(Ok(report)) => Phase::Completed(report),
                 Ok(Err(_)) => Phase::Failed("invalid_graph_spec".into()),
                 Err(_) => Phase::Failed("graph_worker_failed".into()),

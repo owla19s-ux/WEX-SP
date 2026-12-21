@@ -136,15 +136,15 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
         if let Some(mut job) = next.take() {
             let snapshot = job.snapshot.clone();
             let mut error = None;
-            let saved = job.checkpoint.take().map(|s| s.frame);
+            let saved = job.checkpoint.take();
             let mut history = job.edits.clone();
-            let result = graph::run_edited(&snapshot, saved, &mut history, |round, values, report, changes| {
+            let result = run_job(&snapshot, saved, &mut history, |round, values, report, changes, memory| {
                 let total = report.rounds;
                 if error.is_some() {
                     return;
                 }
                 if ms > 0 {
-                    error = tasks.boundary(&job.id, round, report, values, ms, changes).err();
+                    error = tasks.boundary(&job.id, round, report, values, ms, changes, memory).err();
                 } else if round == 1 || round % 100 == 0 {
                     job.state = State::Running {
                         round,
@@ -155,7 +155,7 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
                     let frame = graph::Checkpoint {
                         round, values: values.to_vec(), report: report.clone(),
                     };
-                    error = job.save_frame(frame)
+                    error = job.save_frame(frame, memory)
                         .and_then(|_| tasks.guard())
                         .and_then(|_guard| tasks.write_to(&job, tasks.slot()))
                         .err();
@@ -271,7 +271,7 @@ impl GraphTasks {
         Ok(r)
     }
 
-    fn boundary(&self, id: &str, round: usize, report: &Report, values: &[f64], ms: u64, changes: &mut Vec<graph::GainEdit>) -> io::Result<()> {
+    fn boundary(&self, id: &str, round: usize, report: &Report, values: &[f64], ms: u64, changes: &mut Vec<graph::GainEdit>, memory: Option<&Memory>) -> io::Result<()> {
         let total = report.rounds;
         let deadline = std::time::Instant::now() + Duration::from_millis(ms);
         loop {
@@ -307,7 +307,7 @@ impl GraphTasks {
                     if round == 1 || round % 10 == 0 || *mode == Mode::Paused {
                         r.save_frame(graph::Checkpoint {
                             round, values: values.to_vec(), report: report.clone(),
-                        })?;
+                        }, memory)?;
                     }
                     self.write_to(&r, self.slot())?;
                 }
@@ -355,7 +355,7 @@ impl GraphTasks {
     let round = saved.frame.round;
     job.id = target.to_owned();
     job.state = State::Queued;
-    job.save_frame(saved.frame)?;
+    job.save_frame(saved.frame, saved.memory.as_ref())?;
     tasks.write_to(&job, tasks.slot())?;
     Ok(round)
     }
@@ -385,7 +385,7 @@ impl GraphTasks {
         job.edits.push(graph::GainEdit {
             cell, gain, before, after_round: *round, revision: *revision, source: source.to_owned(),
         });
-        job.save_frame(frame)?;
+        job.save_frame(frame, None)?;
         self.write_to(&job, self.slot())?;
         Ok(job)
     }

@@ -10,6 +10,43 @@ use std::{
 use wex_sp_parity::graph::Report;
 
 const ENGINE: &str = "fixed-pulse-v1/0.1.0";
+use wex_sp_parity::mechanism::{Memory, Plan};
+
+const PROBE: &str = "mechanism-probe/0.1.0";
+
+fn engine_for(snapshot: &str) -> &'static str {
+    #[derive(Deserialize)]
+    struct Header { format: String }
+    match serde_json::from_str::<Header>(snapshot) {
+        Ok(h) if matches!(h.format.as_str(), "capacity-probe-v1" | "clock-probe-v1") => PROBE,
+        _ => ENGINE,
+    }
+}
+
+pub(super) fn run_job(snapshot: &str, saved: Option<Saved>, edits: &mut Vec<graph::GainEdit>,
+           mut after: impl FnMut(usize, &[f64], &Report, &mut Vec<graph::GainEdit>, Option<&Memory>))
+    -> Result<Report, graph::Error>
+{
+    if snapshot.len() > graph::MAX_CONFIG_BYTES {
+        return Err(graph::Error::Invalid("specification is too large"));
+    }
+    if engine_for(snapshot) == ENGINE {
+        if saved.as_ref().is_some_and(|s| s.memory.is_some()) {
+            return Err(graph::Error::Invalid("unexpected mechanism state"));
+        }
+        return graph::run_edited(snapshot, saved.map(|s| s.frame), edits,
+            |n, values, report, history| after(n, values, report, history, None));
+    }
+    if !edits.is_empty() { return Err(graph::Error::Invalid("unsupported gain history")); }
+    let plan: Plan = serde_json::from_str(snapshot).map_err(graph::Error::Spec)?;
+    let checkpoint = match saved {
+        Some(s) => Some((s.frame, s.memory.ok_or(graph::Error::Invalid("missing mechanism state"))?)),
+        None => None,
+    };
+    plan.run(checkpoint, |n, values, report, memory| after(n, values, report, edits, Some(memory)))
+        .map_err(graph::Error::Invalid)
+}
+
 const MAX_ACTIVE: usize = 8;
 
 #[derive(Serialize, Deserialize)]
@@ -121,7 +158,7 @@ impl GraphTasks {
             _ => return Err(io::Error::other("invalid graph record")),
         }
         let mut r: Record = serde_json::from_slice(&fs::read(path)?)?;
-        if !valid(&r.id) || r.engine != ENGINE {
+        if !valid(&r.id) || r.engine != engine_for(&r.snapshot) {
             return Err(io::Error::other("graph identity mismatch"));
         }
         if matches!(r.state, State::Pending) && !self.active.contains(&r.id) {
@@ -144,8 +181,8 @@ impl GraphTasks {
         }
         let r = Record {
             id,
+            engine: engine_for(&snapshot).into(),
             snapshot,
-            engine: ENGINE.into(),
             state: State::Pending,
             checkpoint: None,
             edits: Vec::new(),
@@ -204,14 +241,14 @@ fn valid(id: &str) -> bool {
 impl Archive {
     fn key(&self) -> io::Result<String> {
         let r = &self.task;
-        if r.checkpoint.is_some() || self.schema != SCHEMA || !valid(&self.project) || !valid(&r.id) || r.engine != ENGINE {
+        if r.checkpoint.is_some() || self.schema != SCHEMA || !valid(&self.project) || !valid(&r.id) || r.engine != engine_for(&r.snapshot) {
             return Err(invalid());
         }
         let State::Completed(report) = &r.state else {
             return Err(invalid());
         };
-        if r.edits.len() > 256 || &graph::run_edited(
-            &r.snapshot, None, &mut r.edits.clone(), |_, _, _, _| {}
+        if r.edits.len() > 256 || &run_job(
+            &r.snapshot, None, &mut r.edits.clone(), |_, _, _, _, _| {}
         ).map_err(|_| invalid())? != report {
             return Err(invalid());
         }
@@ -319,12 +356,16 @@ pub(crate) use engine::{recover, enqueue, run_engine, run_mode};
 #[serde(deny_unknown_fields)]
 pub(super) struct Saved {
     pub frame: graph::Checkpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory: Option<Memory>,
     checksum: u64,
 }
 
 // Accidental corruption detection in a trusted local directory, not authentication.
-fn checksum(id: &str, snapshot: &str, edits: &[graph::GainEdit], frame: &graph::Checkpoint) -> io::Result<u64> {
-    let bytes = if edits.is_empty() {
+fn checksum(id: &str, snapshot: &str, edits: &[graph::GainEdit], frame: &graph::Checkpoint, memory: Option<&Memory>) -> io::Result<u64> {
+    let bytes = if let Some(state) = memory {
+        serde_json::to_vec(&("mechanism-checkpoint-v1", PROBE, id, snapshot, edits, frame, state))?
+    } else if edits.is_empty() {
         serde_json::to_vec(&("pulse-checkpoint-v1", ENGINE, id, snapshot, frame))?
     } else {
         serde_json::to_vec(&("pulse-checkpoint-edited-v1", ENGINE, id, snapshot, edits, frame))?
@@ -335,15 +376,17 @@ fn checksum(id: &str, snapshot: &str, edits: &[graph::GainEdit], frame: &graph::
 }
 
 impl Record {
-    fn save_frame(&mut self, frame: graph::Checkpoint) -> io::Result<()> {
-        let checksum = checksum(&self.id, &self.snapshot, &self.edits, &frame)?;
-        self.checkpoint = Some(Saved { frame, checksum });
+    pub(super) fn is_probe(&self) -> bool { self.engine == PROBE }
+
+    fn save_frame(&mut self, frame: graph::Checkpoint, state: Option<&Memory>) -> io::Result<()> {
+        let checksum = checksum(&self.id, &self.snapshot, &self.edits, &frame, state)?;
+        self.checkpoint = Some(Saved { frame, checksum, memory: state.cloned() });
         Ok(())
     }
 
     fn check_frame(&self) -> io::Result<()> {
         if let Some(saved) = &self.checkpoint {
-            if checksum(&self.id, &self.snapshot, &self.edits, &saved.frame)? != saved.checksum {
+            if self.is_probe() != saved.memory.is_some() || checksum(&self.id, &self.snapshot, &self.edits, &saved.frame, saved.memory.as_ref())? != saved.checksum {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid graph checkpoint"));
             }
         }

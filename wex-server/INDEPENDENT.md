@@ -158,3 +158,22 @@ The graph kernel already supports edge weights, copy/split, one-round
 propagation, selected observers and V2 gains, retention and threshold.
 Confirm ordering of receiver service, gain and threshold and clock wiring
 before combining mechanisms. No Node equivalence is claimed.
+
+## Mechanism jobs in graph-engine
+
+The standalone CLI above remains available. With matching new binaries, pass
+the inner plan object alone to graph-submit or the graph task PUT endpoint.
+Both probe formats run as separate jobs under mechanism-probe/0.1.0.
+Do not mix pulse parameters or gain edits into probe jobs. Existing pulse
+snapshots, checkpoints and result tags are unchanged. Older binaries cannot
+read probe records. Use separate directories when comparing versions.
+
+Each input row advances one round. Capacity observations are signed actual,
+absolute pending and dropped per line (suffixes _1 and _2), plus batches.
+Clock observations are rising_1, rising_2 (0 or 1), output_1 and output_2.
+Status includes checkpoint_signals at checkpoint_round when available.
+The HTTP result uses mechanism-http-result-v1. The engine retains at most
+7 x 1000 observed doubles (56 KB of signal payload) plus queue and snapshot.
+Explicit recovery checks the saved memory and channels against prefix replay.
+Archive import verifies the completed report by running the plan again.
+These synthetic jobs establish no combined V2/Node mechanism semantics.
