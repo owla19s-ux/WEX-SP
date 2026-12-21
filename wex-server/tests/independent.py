@@ -1,5 +1,7 @@
 """Process-level Linux regression, temporary data and loopback only."""
 from contextlib import ExitStack
+from http.client import HTTPConnection
+from urllib.parse import urlsplit
 import json
 from pathlib import Path
 import subprocess as sp
@@ -276,6 +278,27 @@ with pc_directory("work") as work, ExitStack() as stack:
     post("gain", edit, 409)
     assert changed["edits"] == [dict(edit, before=1, revision=changed["revision"],
                                     after_round=frozen["round"], source="manager")]
+    # Send a different cell edit in the same round. Never read its HTTP reply.
+    lost = dict(cell=nodes[-2], gain=2, revision=changed["revision"])
+    connection = HTTPConnection(urlsplit(origin).netloc, timeout=3)
+    try:
+        connection.request("POST", "/demo/v1/graph-tasks/race/gain",
+                           body=json.dumps(lost), headers={
+                               "Origin": origin, "Sec-Fetch-Site": "same-origin",
+                               "X-WEX-Demo": "1", "Content-Type": "application/json"})
+        until(lambda: request("race")["revision"] > lost["revision"])
+        stop(manager)
+    finally:
+        connection.close()
+    manager = serve()
+    reattached = request("race")
+    assert reattached["phase"] == "paused" and reattached["round"] == frozen["round"]
+    assert reattached["edits"] == changed["edits"] + [dict(
+        lost, before=1, revision=reattached["revision"],
+        after_round=frozen["round"], source="manager")]
+    post("gain", lost, 409)
+    assert request("race") == reattached
+    changed = reattached
     second = dict(edit, gain=3, revision=changed["revision"])
     latest = post("gain", second, 200)
     assert latest["edits"] == changed["edits"] + [dict(
@@ -316,7 +339,7 @@ with pc_directory("work") as work, ExitStack() as stack:
     assert post("recover", {"target":"recovered"}, 409)["error"] == "recovery_target_exists"
     report = request("recovered/result")
     assert report["edits"] == latest["edits"]
-    assert report["result"]["observations"][-1]["signal"] == [0]*99 + [-4]
+    assert report["result"]["observations"][-1]["signal"] == [0]*99 + [-8]
     stop(manager)
     with pc_directory("vault") as vault, pc_directory("clean") as clean:
         cli(vault, "graph-archive", work, "trial", "recovered")
