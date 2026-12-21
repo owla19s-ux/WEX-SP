@@ -16,6 +16,8 @@ const SIGNAL_LIMIT: f64 = 1_000_000_000.0;
 enum Format {
     #[serde(rename = "fixed-pulse-v1")]
     FixedPulseV1,
+    #[serde(rename = "fixed-pulse-v2")]
+    FixedPulseV2,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -44,6 +46,20 @@ struct Spec {
     amount: f64,
     rounds: usize,
     observers: Vec<String>,
+    #[serde(default, deserialize_with = "parameters")]
+    parameters: Option<Parameters>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parameters {
+    gains: Vec<f64>,
+    retain: f64,
+    threshold: f64,
+}
+
+fn parameters<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Parameters>, D::Error> {
+    Parameters::deserialize(d).map(Some)
 }
 
 #[derive(Debug)]
@@ -84,7 +100,7 @@ fn valid_id(id: &str) -> bool {
 
 /// Evaluate one finite single pulse: inject on round 1, read only previous-round
 /// signals at every edge, sum arrivals in input edge order, then clip to +/-1e9.
-/// Nodes have unit gain and zero retain/threshold. Observers do not affect the run.
+/// V1 has unit gain and zero retain/threshold. V2 applies gain and retention before clipping.
 /// Any field outside this format is an error instead of silently approximated.
 pub fn run(config: &str) -> Result<Report, Error> {
     run_observed(config, |_, _| {})
@@ -113,7 +129,7 @@ pub fn run_from(
     if config.len() > MAX_CONFIG_BYTES {
         return Err(Error::Invalid("specification is too large"));
     }
-    let Spec { format: Format::FixedPulseV1, nodes, edges, source, route, amount, rounds, observers } =
+    let Spec { format, nodes, edges, source, route, amount, rounds, observers, parameters } =
         serde_json::from_str(config).map_err(Error::Spec)?;
     if !(1..=MAX_NODES).contains(&nodes.len()) || edges.len() > MAX_LINKS {
         return Err(Error::Invalid("graph size outside supported bounds"));
@@ -124,6 +140,16 @@ pub fn run_from(
     if !amount.is_finite() || amount.abs() > 1_000_000.0 {
         return Err(Error::Invalid("pulse amount outside supported bounds"));
     }
+
+    let (gains, retain, threshold) = match (format, parameters) {
+        (Format::FixedPulseV1, None) => (vec![1.0; nodes.len()], 0.0, 0.0),
+        (Format::FixedPulseV2, Some(p)) if p.gains.len() == nodes.len()
+            && p.gains.iter().all(|g| (-100.0..=100.0).contains(g))
+            && (0.0..=1.0).contains(&p.retain)
+            && (0.0..=SIGNAL_LIMIT).contains(&p.threshold) =>
+            (p.gains, p.retain, p.threshold),
+        _ => return Err(Error::Invalid("invalid parameters for pulse format")),
+    };
 
     let mut indices = HashMap::with_capacity(nodes.len());
     for (i, id) in nodes.iter().enumerate() {
@@ -192,11 +218,15 @@ pub fn run_from(
             let divisor = match route { Route::Copy => 1.0, Route::Split => f64::from(degree[i]) };
             next[j] += (prev[i] / divisor) * weight;
         }
-        for value in &mut next {
+        for (i, value) in next.iter_mut().enumerate() {
+            if matches!(format, Format::FixedPulseV2) {
+                *value = *value * gains[i] + retain * prev[i];
+            }
             if value.abs() > SIGNAL_LIMIT {
                 *value = value.clamp(-SIGNAL_LIMIT, SIGNAL_LIMIT);
                 report.clipped_values += 1;
             }
+            if value.abs() < threshold { *value = 0.0; }
         }
         for (&i, observer) in watch_indices.iter().zip(&mut report.observations) {
             observer.signal.push(next[i]);
@@ -294,5 +324,41 @@ mod continuation {
         assert_eq!(executed, (9..=17).collect::<Vec<_>>());
         assert!(baseline.clipped_values > 0);
         assert_eq!(baseline, resumed);
+    }
+}
+
+
+#[cfg(test)]
+mod parameters_v2 {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn signed_feedback_matches_independent_trace() {
+        let input = json!({"format":"fixed-pulse-v2","nodes":["a","b"],
+            "edges":[{"from":"a","to":"b","weight":-1},{"from":"b","to":"a","weight":1}],
+            "source":"a","route":"copy","rounds":8,"amount":1,"observers":["a","b"],
+            "parameters":{"gains":[1,2],"retain":0.5,"threshold":0.25}});
+        let report = run(&input.to_string()).unwrap();
+        assert_eq!(report.observations[0].signal, vec![1.,0.5,-1.75,-2.875,1.0625,7.53125,5.140625,-11.8046875]);
+        assert_eq!(report.observations[1].signal, vec![0.,-2.,-2.,2.5,7.,1.375,-14.375,-17.46875]);
+    }
+
+    #[test]
+    fn threshold_is_strict_and_parameters_are_versioned() {
+        let mut input = json!({"format":"fixed-pulse-v2","nodes":["a"],"edges":[],
+            "source":"a","route":"copy","rounds":4,"amount":-1,"observers":["a"],
+            "parameters":{"gains":[1],"retain":0.5,"threshold":0.5}});
+        assert_eq!(run(&input.to_string()).unwrap().observations[0].signal, vec![-1.,-0.5,0.,0.]);
+        for (field, value) in [("gains",json!([])),("gains",json!([101])),
+                ("retain",json!(1.1)),("threshold",json!(-1)),("extra",json!(1))] {
+            let mut bad = input.clone();
+            bad["parameters"][field] = value;
+            assert!(run(&bad.to_string()).is_err());
+        }
+        input["format"] = json!("fixed-pulse-v1");
+        assert!(run(&input.to_string()).is_err());
+        input["parameters"] = json!(null);
+        assert!(run(&input.to_string()).is_err());
     }
 }

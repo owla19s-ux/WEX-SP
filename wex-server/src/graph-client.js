@@ -5,7 +5,10 @@ function check(ok, reason) {
 
 export function pulseSnapshot(input) {
     const {format, nodes, edges, source, route, amount, rounds, observers, ...extra} = input;
-    check(format === "fixed-pulse-v1" && !Object.keys(extra).length, "unsupported_graph_format");
+    const v2 = format === "fixed-pulse-v2";
+    const parameters = extra.parameters;
+    if (v2) delete extra.parameters;
+    check((v2 || format === "fixed-pulse-v1") && !Object.keys(extra).length, "unsupported_graph_format");
     check(Array.isArray(nodes) && nodes.length >= 1 && nodes.length <= 512, "invalid_nodes");
     const ids = new Set(nodes);
     check(ids.size === nodes.length && nodes.every(id => typeof id === "string" &&
@@ -25,7 +28,17 @@ export function pulseSnapshot(input) {
         return {from, to, weight};
     });
     // Keep edge order: floating-point accumulation depends on it.
-    return {format, nodes:[...nodes], source, amount, route, rounds, observers:[...observers], edges:links};
+    const result = {format, nodes:[...nodes], source, amount, route, rounds, observers:[...observers], edges:links};
+    if (v2) {
+        check(parameters && Object.keys(parameters).length === 3, "invalid_parameters");
+        const {gains, retain, threshold} = parameters;
+        check(Array.isArray(gains) && gains.length === nodes.length &&
+            [...gains].every(g => Number.isFinite(g) && Math.abs(g) <= 100), "invalid_gain");
+        check(Number.isFinite(retain) && retain >= 0 && retain <= 1, "invalid_retain");
+        check(Number.isFinite(threshold) && threshold >= 0 && threshold <= 1e9, "invalid_threshold");
+        result.parameters = {gains:[...gains], retain, threshold};
+    }
+    return result;
 }
 
 async function request(id, suffix="", method="GET", data) {
