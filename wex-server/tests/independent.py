@@ -143,10 +143,32 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     origin = direct
     request("dual", payload, 202)
     until(lambda: request("dual").get("controllable"))
+    def reject_archive(task):
+        with tempfile.TemporaryDirectory() as vault:
+            attempt = sp.run([binary, vault, "graph-archive", work, "trial", task],
+                             capture_output=True, timeout=4)
+            assert attempt.returncode != 0 and not list(Path(vault).glob("*.json"))
+
+    reject_archive("dual")  # No export of the live slot.
+    # No management process has opened this runtime yet.
+    until(lambda: request("dual")["status"] == "completed")
+    assert not (Path(work) / ".store.lock").exists()
+    with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
+        before = {p.name: p.read_bytes() for p in Path(work).iterdir() if p.is_file()}
+        cli(vault, "graph-archive", work, "trial", "dual")
+        blob = cli(vault, "graph-export", "trial.dual")
+        cli(clean, "graph-import", data=blob)
+        assert cli(clean, "graph-export", "trial.dual") == blob
+        assert json.loads(blob)["task"]["state"]["Completed"] == baseline
+        assert before == {p.name: p.read_bytes() for p in Path(work).iterdir() if p.is_file()}
+    print("PASS direct engine archive without a management lock")
+    request("race", payload, 202)
+    until(lambda: request("race").get("controllable"))
     manager = serve()
+    reject_archive("dual")  # Existing management lock remains exclusive.
 
     def command(base, action, revision):
-        req = Request(base + "/demo/v1/graph-tasks/dual/control",
+        req = Request(base + "/demo/v1/graph-tasks/race/control",
                       data=json.dumps(dict(action=action, revision=revision)).encode(),
                       method="POST", headers={"Origin": base, "Sec-Fetch-Site": "same-origin",
                                               "X-WEX-Demo": "1", "Content-Type": "application/json"})
@@ -157,19 +179,19 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
             return error.code
 
     assert command(origin, "pause", 0) == 202
-    until(lambda: request("dual").get("phase") == "paused")
-    frozen = request("dual")
+    until(lambda: request("race").get("phase") == "paused")
+    frozen = request("race")
     with ThreadPoolExecutor(2) as pool:
         codes = list(pool.map(lambda base: command(base, "step", frozen["revision"]), [direct, origin]))
     assert sorted(codes) == [202, 409], codes
-    until(lambda: request("dual").get("phase") == "paused")
-    stepped = request("dual")
+    until(lambda: request("race").get("phase") == "paused")
+    stepped = request("race")
     assert stepped["round"] == frozen["round"] + 1
     assert command(origin, "resume", frozen["revision"]) == 409
     assert command(origin, "set-weight", stepped["revision"]) == 400
     stop(manager)
     origin = direct
     assert command(direct, "resume", stepped["revision"]) == 202
-    until(lambda: request("dual")["status"] == "completed")
-    assert request("dual/result")["result"] == baseline
+    until(lambda: request("race")["status"] == "completed")
+    assert request("race/result")["result"] == baseline
     print("PASS simultaneous controls, one accepted step, stale rejection, result parity")

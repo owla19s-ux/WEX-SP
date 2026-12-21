@@ -259,8 +259,20 @@ pub(crate) fn archive(runtime: &str, vault: &str, project: &str, id: &str) -> io
         return Err(invalid());
     }
     let (runtime, vault) = disjoint_dirs(runtime, vault)?;
-    let _lock = Store::open_existing(&runtime)?;
-    let task = GraphTasks::open(&runtime)?.read(id)?.ok_or_else(invalid)?;
+    let tasks = GraphTasks::open(&runtime)?;
+    // Direct web runs may never have opened a management store. Keep the
+    // existing exclusion when present, but never create a store to export.
+    let _lock = match Store::open_existing(&runtime) {
+        Ok(store) => Some(store),
+        Err(e) if e.kind() == io::ErrorKind::NotFound
+            && fs::symlink_metadata(runtime.join(".graph-engine.lock"))?.is_file() => None,
+        Err(e) => return Err(e),
+    };
+    // Only read a published, immutable result, never the active slot.
+    let task = {
+        let _guard = tasks.guard()?;
+        tasks.load(tasks.path(id))?.filter(|r| r.id == id).ok_or_else(invalid)?
+    };
     Archive {
         schema: SCHEMA.into(),
         project: project.into(),

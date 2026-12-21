@@ -81,3 +81,8 @@ snapshot together for retries. Use status on reconnect. Only after confirmed
 completion call graphClient.result(id). For interactive operations pass
 graphClient.control(id, action, status.revision) and refresh on conflict.
 This module does not grant remote pages access to the engine.
+
+A graph-web task can also be archived after publication when management
+has never started in this runtime. Archive reads the immutable result only.
+It neither creates the management lock nor exports an active slot. If a
+management process has the store open, stop it before offline archive.
