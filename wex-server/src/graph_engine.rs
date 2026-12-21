@@ -149,7 +149,7 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
                     job.state = State::Running {
                         round,
                         total,
-                        revision: 0,
+                        revision: job.edits.last().map_or(0, |e| e.revision),
                         mode: Mode::Batch,
                     };
                     let frame = graph::Checkpoint {
@@ -247,6 +247,7 @@ impl GraphTasks {
         if !self.external || !self.online()? {
             return Err(conflict());
         }
+        r.check_frame()?;
         let State::Running {
             revision: current,
             mode,
@@ -335,19 +336,22 @@ pub(crate) fn recover(dir: &str, source: &str, target: &str) -> io::Result<()> {
 
 impl GraphTasks {
     pub(crate) fn recover_as(&self, source: &str, target: &str) -> io::Result<usize> {
+    if !valid(source) || !valid(target) || source == target {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let tasks = self;
     let _guard = tasks.guard()?;
     if tasks.load(tasks.slot())?.is_some() {
-        return Err(io::Error::other("slot occupied; start engine to finalize interrupted work first"));
+        return Err(io::Error::new(io::ErrorKind::WouldBlock, "slot occupied; finalize interrupted work first"));
     }
     if tasks.load(tasks.path(target))?.is_some() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let mut job = tasks.load(tasks.path(source))?
         .filter(|r| r.id == source && matches!(&r.state, State::Failed(e) if e == "graph_interrupted"))
-        .ok_or_else(|| io::Error::other("expected interrupted source"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected interrupted source"))?;
     job.check_frame()?;
-    let saved = job.checkpoint.take().ok_or_else(|| io::Error::other("no checkpoint"))?;
+    let saved = job.checkpoint.take().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no checkpoint"))?;
     let round = saved.frame.round;
     job.id = target.to_owned();
     job.state = State::Queued;

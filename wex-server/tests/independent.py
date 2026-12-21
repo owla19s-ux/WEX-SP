@@ -257,33 +257,61 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
                 return json.load(response)
         except HTTPError as error:
             assert error.code == expected, error.code
+            return json.load(error)
 
     edit = dict(cell=nodes[-1], gain=-2.5, revision=frozen["revision"])
     post("gain", dict(edit, cell="unknown"), 400)
     post("gain", dict(edit, gain=101), 400)
+    blocker = root / ".graph-write.tmp"
+    blocker.mkdir()
+    post("gain", edit, 500)
+    assert request("race") == frozen
+    blocker.rmdir()
     changed = post("gain", edit, 200)
     post("gain", edit, 409)
     assert changed["edits"] == [dict(edit, before=1, revision=changed["revision"],
                                     after_round=frozen["round"], source="manager")]
+    second = dict(edit, gain=3, revision=changed["revision"])
+    latest = post("gain", second, 200)
+    assert latest["edits"] == changed["edits"] + [dict(
+        second, before=-2.5, revision=latest["revision"],
+        after_round=frozen["round"], source="manager")]
+    post("gain", second, 409)
+    assert command(origin, "step", second["revision"]) == 409
+    assert command(origin, "step", latest["revision"]) == 202
+    until(lambda: request("race").get("phase") == "paused")
+    saved = request("race")
+    assert saved["round"] == frozen["round"] + 1 == saved["checkpoint_round"]
     stop(engine)
     engine = launch("graph-engine")
     until(record("race").exists)
-    assert post("recover", {"target":"recovered"}, 202)["checkpoint_round"] == frozen["round"]
+    source = record("race").read_bytes()
+    damaged = json.loads(source)
+    damaged["edits"][0]["gain"] = 4
+    record("race").write_text(json.dumps(damaged))
+    assert post("recover", {"target":"recovered"}, 422)["error"] == "invalid_checkpoint"
+    record("race").write_bytes(source)
+    blocker.mkdir()
+    assert post("recover", {"target":"recovered"}, 500)["error"] == "graph_store_unavailable"
+    assert not (root / ".graph-slot.json").exists()
+    assert not record("recovered").exists() and record("race").read_bytes() == source
+    blocker.rmdir()
+    assert post("recover", {"target":"recovered"}, 202)["checkpoint_round"] == saved["round"]
     until(record("recovered").exists)
-    post("recover", {"target":"recovered"}, 409)
+    assert post("recover", {"target":"recovered"}, 409)["error"] == "recovery_target_exists"
     report = request("recovered/result")
-    assert report["edits"] == changed["edits"]
-    assert report["result"]["observations"][-1]["signal"] == [0]*99 + [-2.5]
+    assert report["edits"] == latest["edits"]
+    assert report["result"]["observations"][-1]["signal"] == [0]*99 + [3]
     stop(manager)
     with tempfile.TemporaryDirectory() as vault, tempfile.TemporaryDirectory() as clean:
         cli(vault, "graph-archive", work, "trial", "recovered")
         blob = cli(vault, "graph-export", "trial.recovered")
         archived = json.loads(blob)
         assert json.loads(archived["task"]["snapshot"]) == v2
-        assert archived["task"]["edits"] == changed["edits"]
+        assert archived["task"]["edits"] == latest["edits"]
         archived["task"]["edits"][0]["gain"] = 7
         assert sp.run([binary, clean, "graph-import"], input=json.dumps(archived).encode(),
                       capture_output=True, timeout=4).returncode != 0
         cli(clean, "graph-import", data=blob)
         assert cli(clean, "graph-export", "trial.recovered") == blob
-    print("PASS paused gain, interrupted recovery, replay and clean archive")
+    print("PASS repeated paused edits, failed writes, recovery retry, replay and clean archive")

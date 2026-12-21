@@ -214,7 +214,15 @@ pub(super) async fn recover(State(api): State<Api>, Path(id): Path<String>, Json
         if !tasks.external { return fault(Code::CONFLICT,"independent_engine_required"); }
         match tasks.recover_as(&id, &cmd.target) {
             Ok(round) => (Code::ACCEPTED, Json(json!({"id":id, "target":cmd.target, "checkpoint_round":round}))),
-            Err(_) => fault(Code::CONFLICT, "recovery_unavailable"),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists =>
+                fault(Code::CONFLICT, "recovery_target_exists"),
+            Err(e) if e.kind() == ErrorKind::WouldBlock =>
+                fault(Code::CONFLICT, "recovery_slot_busy"),
+            Err(e) if e.kind() == ErrorKind::InvalidInput =>
+                fault(Code::CONFLICT, "recovery_unavailable"),
+            Err(e) if e.kind() == ErrorKind::InvalidData =>
+                fault(Code::UNPROCESSABLE_ENTITY, "invalid_checkpoint"),
+            Err(_) => unavailable(),
         }
     }).await.unwrap_or_else(|_| unavailable())
 }
