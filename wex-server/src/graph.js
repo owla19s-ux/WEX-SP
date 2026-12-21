@@ -34,13 +34,18 @@ async function show(action) {
     el("start").disabled=el("open").disabled=true;
     if (action!=="poll") el("error").textContent="";
     let again=false;
+    const target=el("target").value;
+    let accepted=false;
     try {
         if (action==="start") current=await graphClient.submit(id,spec);
         else if (action==="open" || action==="poll") current=await graphClient.status(id);
         else if (action==="apply") {
             current=await graphClient.setGain(id,el("cell").value,el("gain").valueAsNumber,current.revision);
         } else if (action==="recover") {
-            const receipt=await graphClient.recover(id,el("target").value);
+            const receipt=await graphClient.recover(id,target);
+            if (receipt.target!==target) throw new Error("unexpected_recovery_target");
+            accepted=true;
+            try { localStorage.setItem("lastGraph",target); } catch { /* manual lookup */ }
             id=receipt.target;
             el("task").value=id;
             current=await graphClient.status(id);
@@ -77,7 +82,18 @@ async function show(action) {
     } catch (e) {
         el("error").textContent=e.message;
         again=e.message==="refresh_graph_state";
-        if (action==="recover" || action==="apply") {
+        if (action==="recover" && (accepted || (!e.status && e.message!=="invalid_recovery_id") || e.status>=500)) {
+            current=null;
+            again=false;
+            el("state").dataset.phase="unknown";
+            el("state").textContent=accepted ? "续算已受理，状态待确认" : "续算请求结果未确认";
+            el("error").textContent="请先查看任务 "+target+"，核对来源后再操作";
+            el("recovery").hidden=true;
+            el("checkpoint").textContent=el("round").textContent="";
+            el("progress").value=0;
+            el("changes").replaceChildren();
+            el("signals").replaceChildren();
+        } else if (action==="recover" || action==="apply") {
             if (current) controls(true);
         } else if (!again) {
             current=null;

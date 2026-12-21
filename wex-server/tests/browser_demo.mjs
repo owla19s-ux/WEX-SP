@@ -337,7 +337,26 @@ try {
     await checkTaskSwitch(["recover"]);
     assert.equal(await evalPage('document.querySelector("#checkpoint").textContent'),"已保存至第 "+savedRound+" 轮");
     await evalPage('document.querySelector("#target").value="after-loss"');
+    // Lose the first status response after a real accepted POST.
+    await evalPage(`(()=>{
+        const original=window.fetch;
+        window.fetch=async (...args)=>{
+            const reply=await original(...args);
+            if (String(args[0]).endsWith("/after-loss")) {
+                window.fetch=original;
+                throw new TypeError("lost status response");
+            }
+            return reply;
+        };
+        return true;
+    })()`);
     await click("recover");
+    await phase("unknown");
+    assert.equal(await evalPage('localStorage.getItem("lastGraph")'),"after-loss");
+    assert.equal(await evalPage('document.querySelector("#recover").disabled'),true);
+    assert.equal(await evalPage('document.querySelector("#checkpoint").textContent'),"");
+    await cdp("Page.reload");
+    await retry(()=>evalPage('document.querySelector("#task")?.value==="after-loss" && document.querySelector("#state").dataset.phase!=="unknown"'),"reopen accepted target");
     await phase("completed");
     const query = id=>fetch(manager+"/demo/v1/graph-tasks/"+id,{headers}).then(r=>r.json());
     assert.equal((await query("before-loss")).status,"interrupted");
