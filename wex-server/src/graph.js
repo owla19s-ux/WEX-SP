@@ -11,6 +11,7 @@ const names = {queued:"排队中",running:"运行中",pausing:"正在暂停",pau
 let current, timer, busy=false;
 
 function controls(active) {
+    active = active && current?.id === el("task").value;
     el("apply").disabled=!active || !current?.gain_enabled || !current?.controllable;
     el("recover").disabled=!active || el("recovery").hidden;
     for (const key of ["pause","step","resume"]) {
@@ -20,6 +21,7 @@ function controls(active) {
 }
 async function show(action) {
     if (busy) return;
+    if (!["start","open","poll"].includes(action) && current?.id !== el("task").value) return;
     let id=action==="start" || action==="open" ? el("task").value : current.id;
     if (!/^[a-z0-9_-]{1,64}$/.test(id)) {
         el("error").textContent="请输入小写字母、数字、下划线或短横线";
@@ -27,6 +29,7 @@ async function show(action) {
     }
     clearTimeout(timer);
     busy=true;
+    el("task").readOnly=action!=="poll";
     controls(false);
     el("start").disabled=el("open").disabled=true;
     if (action!=="poll") el("error").textContent="";
@@ -84,12 +87,14 @@ async function show(action) {
         }
     } finally {
         busy=false;
+        el("task").readOnly=false;
         controls(Boolean(current));
         el("start").disabled=el("open").disabled=false;
         if (again) timer=setTimeout(()=>show("poll"),250);
     }
 }
 for (const key of ["start","open","pause","step","resume","apply","recover"]) el(key).onclick=()=>show(key);
+el("task").oninput=()=>controls(!busy && Boolean(current));
 let last;
 try { last=localStorage.getItem("lastGraph"); } catch { /* storage disabled */ }
 if (last) { el("task").value=last; show("open"); }
