@@ -1,5 +1,7 @@
 //! Synthetic synchronous three-cell parity exercise. Not the full sandbox engine.
 
+pub mod capacity;
+pub mod clock;
 pub mod graph;
 pub mod task_receipt;
 pub mod tasks;
