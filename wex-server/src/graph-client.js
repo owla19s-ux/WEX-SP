@@ -5,7 +5,16 @@ function check(ok, reason) {
 
 export function pulseSnapshot(input) {
     const {format, nodes, edges, source, route, amount, rounds, observers, ...extra} = input;
-    const v2 = format === "fixed-pulse-v2";
+    const driven = format === "input-graph-v1";
+    const v2 = driven || format === "fixed-pulse-v2";
+    const drive = extra.input;
+    if (driven) {
+        check(drive && Object.keys(drive).length === 1 &&
+            ((Number.isInteger(drive.periodic) && drive.periodic >= 1 && drive.periodic <= 1e6) ||
+            (Number.isInteger(drive.random) && drive.random >= 0 && drive.random <= 4294967295)),
+            "invalid_graph_input");
+        delete extra.input;
+    }
     const parameters = extra.parameters;
     if (v2) delete extra.parameters;
     check((v2 || format === "fixed-pulse-v1") && !Object.keys(extra).length, "unsupported_graph_format");
@@ -38,6 +47,7 @@ export function pulseSnapshot(input) {
         check(Number.isFinite(threshold) && threshold >= 0 && threshold <= 1e9, "invalid_threshold");
         result.parameters = {gains:[...gains], retain, threshold};
     }
+    if (driven) result.input={...drive};
     return result;
 }
 

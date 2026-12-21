@@ -12,6 +12,7 @@ use wex_sp_parity::graph::Report;
 const ENGINE: &str = "fixed-pulse-v1/0.1.0";
 use wex_sp_parity::mechanism::{Memory, Plan};
 
+const INPUT_GRAPH: &str = "input-graph/0.1.0";
 const PROBE: &str = "mechanism-probe/0.1.0";
 
 fn engine_for(snapshot: &str) -> &'static str {
@@ -19,6 +20,7 @@ fn engine_for(snapshot: &str) -> &'static str {
     struct Header { format: String }
     match serde_json::from_str::<Header>(snapshot) {
         Ok(h) if matches!(h.format.as_str(), "capacity-probe-v1" | "clock-probe-v1" | "capacity-probe-v2" | "clock-probe-v2") => PROBE,
+        Ok(h) if h.format == "input-graph-v1" => INPUT_GRAPH,
         _ => ENGINE,
     }
 }
@@ -30,7 +32,7 @@ pub(super) fn run_job(snapshot: &str, saved: Option<Saved>, edits: &mut Vec<grap
     if snapshot.len() > graph::MAX_CONFIG_BYTES {
         return Err(graph::Error::Invalid("specification is too large"));
     }
-    if engine_for(snapshot) == ENGINE {
+    if engine_for(snapshot) != PROBE {
         if saved.as_ref().is_some_and(|s| s.memory.is_some()) {
             return Err(graph::Error::Invalid("unexpected mechanism state"));
         }
@@ -365,6 +367,8 @@ pub(super) struct Saved {
 fn checksum(id: &str, snapshot: &str, edits: &[graph::GainEdit], frame: &graph::Checkpoint, memory: Option<&Memory>) -> io::Result<u64> {
     let bytes = if let Some(state) = memory {
         serde_json::to_vec(&("mechanism-checkpoint-v1", PROBE, id, snapshot, edits, frame, state))?
+    } else if engine_for(snapshot) == INPUT_GRAPH {
+        serde_json::to_vec(&("input-graph-checkpoint-v1", INPUT_GRAPH, id, snapshot, edits, frame))?
     } else if edits.is_empty() {
         serde_json::to_vec(&("pulse-checkpoint-v1", ENGINE, id, snapshot, frame))?
     } else {
@@ -376,6 +380,8 @@ fn checksum(id: &str, snapshot: &str, edits: &[graph::GainEdit], frame: &graph::
 }
 
 impl Record {
+    pub(super) fn is_input_graph(&self) -> bool { self.engine == INPUT_GRAPH }
+
     pub(super) fn is_probe(&self) -> bool { self.engine == PROBE }
 
     fn save_frame(&mut self, frame: graph::Checkpoint, state: Option<&Memory>) -> io::Result<()> {

@@ -78,7 +78,9 @@ async function show(action) {
     try {
         if (action==="start") {
             const probe=probes[el("plan").value];
-            current=probe ? await graphClient.submitMechanism(id,probe) : await graphClient.submit(id,spec);
+            const drive={periodic:{periodic:10},random:{random:11}}[el("plan").value];
+            const graph=drive ? {...spec,format:"input-graph-v1",input:drive} : spec;
+            current=probe ? await graphClient.submitMechanism(id,probe) : await graphClient.submit(id,graph);
         }
         else if (action==="open" || action==="poll") current=await graphClient.status(id);
         else if (action==="apply") {
@@ -118,7 +120,7 @@ async function show(action) {
             el("progress").max=result.rounds;
             el("progress").value=result.rounds;
             el("round").textContent=result.rounds+" / "+result.rounds;
-            if (format==="mechanism-http-result-v1") replay(result);
+            if (format==="mechanism-http-result-v1" || format==="input-graph-http-result-v1") replay(result);
             else for (const obs of result.observations) {
                 const li=document.createElement("li");
                 li.textContent=obs.cell+" · "+(obs.signal.flatMap((v,i)=>v?[i+1]:[]).join(", ") || "无");

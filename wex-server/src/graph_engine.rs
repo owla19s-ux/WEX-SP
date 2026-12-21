@@ -374,7 +374,7 @@ impl GraphTasks {
             else { return Err(conflict()); };
         if expected != *revision || *round >= *total { return Err(conflict()); }
         let spec: serde_json::Value = serde_json::from_str(&job.snapshot)?;
-        if spec["format"] != "fixed-pulse-v2" || !(-100.0..=100.0).contains(&gain)
+        if !matches!(spec["format"].as_str(), Some("fixed-pulse-v2" | "input-graph-v1")) || !(-100.0..=100.0).contains(&gain)
             || job.edits.len() >= 256 { return Err(invalid()); }
         let i = spec["nodes"].as_array().and_then(|a| a.iter().position(|v| v.as_str() == Some(cell.as_str())))
             .ok_or_else(invalid)?;

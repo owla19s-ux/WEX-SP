@@ -212,3 +212,16 @@ Clipped counts are reported separately. Clock v2 samples on a transition
 from nonpositive to positive, including fractional levels. V1 keeps the
 zero service budget and integer level-1 predicate for existing snapshots.
 The maximum channel count for these new jobs is 11 (88 KB of doubles).
+
+## Periodic and seeded input graphs
+
+Use the fixed-pulse-v2 fields including parameters, set format to
+input-graph-v1 and add exactly one input object. {"periodic":3} injects
+amount at rounds 1, 4, 7 and so on (period 1 through 1000000).
+{"random":11} supplies an unsigned 32-bit initial seed. Each round
+advances the seed once and scales amount by the resulting fraction.
+Resume reconstructs the generator from the immutable seed and completed
+round count, bounded by the existing 1000-round limit. Gain edits do not
+consume draws. Pulse formats continue to reject the input field.
+The HTTP result tag is input-graph-http-result-v1. Choose the periodic
+or seeded five-board preset on the synthetic page to inspect the traces.

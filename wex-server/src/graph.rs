@@ -18,6 +18,23 @@ enum Format {
     FixedPulseV1,
     #[serde(rename = "fixed-pulse-v2")]
     FixedPulseV2,
+    #[serde(rename = "input-graph-v1")]
+    InputGraph,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Input {
+    Periodic(u32),
+    Random(u32),
+}
+
+fn input_source<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Input>, D::Error> {
+    Input::deserialize(d).map(Some)
+}
+
+fn next_seed(seed: u32) -> u32 {
+    seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -39,6 +56,8 @@ struct Edge {
 #[serde(deny_unknown_fields)]
 struct Spec {
     format: Format,
+    #[serde(default, deserialize_with = "input_source")]
+    input: Option<Input>,
     nodes: Vec<String>,
     edges: Vec<Edge>,
     source: String,
@@ -149,7 +168,7 @@ pub fn run_edited(
     if config.len() > MAX_CONFIG_BYTES {
         return Err(Error::Invalid("specification is too large"));
     }
-    let Spec { format, nodes, edges, source, route, amount, rounds, observers, parameters } =
+    let Spec { format, input, nodes, edges, source, route, amount, rounds, observers, parameters } =
         serde_json::from_str(config).map_err(Error::Spec)?;
     if !(1..=MAX_NODES).contains(&nodes.len()) || edges.len() > MAX_LINKS {
         return Err(Error::Invalid("graph size outside supported bounds"));
@@ -161,9 +180,14 @@ pub fn run_edited(
         return Err(Error::Invalid("pulse amount outside supported bounds"));
     }
 
+    match (format, input) {
+        (Format::FixedPulseV1 | Format::FixedPulseV2, None)
+        | (Format::InputGraph, Some(Input::Random(_) | Input::Periodic(1..=1_000_000))) => (),
+        _ => return Err(Error::Invalid("invalid graph input")),
+    }
     let (mut gains, retain, threshold) = match (format, parameters) {
         (Format::FixedPulseV1, None) => (vec![1.0; nodes.len()], 0.0, 0.0),
-        (Format::FixedPulseV2, Some(p)) if p.gains.len() == nodes.len()
+        (Format::FixedPulseV2 | Format::InputGraph, Some(p)) if p.gains.len() == nodes.len()
             && p.gains.iter().all(|g| (-100.0..=100.0).contains(g))
             && (0.0..=1.0).contains(&p.retain)
             && (0.0..=SIGNAL_LIMIT).contains(&p.threshold) =>
@@ -231,12 +255,16 @@ pub fn run_edited(
         (0, vec![0.0; nodes.len()])
     };
     let mut next = vec![0.0; nodes.len()];
+    // Exactly one draw per completed random round. Bounded by MAX_ROUNDS.
+    let mut seed = if let Some(Input::Random(initial)) = input {
+        (0..start).fold(initial, |seed, _| next_seed(seed))
+    } else { 0 };
     let mut cursor = 0;
     for round in start..=rounds {
         while let Some(edit) = edits.get(cursor) {
             if edit.after_round > round { break; }
             let i = node(&edit.cell)?;
-            if !matches!(format, Format::FixedPulseV2) || edit.after_round == 0 || edit.after_round >= rounds
+            if !matches!(format, Format::FixedPulseV2 | Format::InputGraph) || edit.after_round == 0 || edit.after_round >= rounds
                 || edit.revision == 0 || edit.before != gains[i]
                 || !(-100.0..=100.0).contains(&edit.gain)
                 || !matches!(edit.source.as_str(), "engine-page" | "manager")
@@ -250,13 +278,21 @@ pub fn run_edited(
         }
         if round == rounds { break; }
         next.fill(0.0);
-        if round == 0 { next[from] = amount; }
+        next[from] = match input {
+            Some(Input::Random(_)) => {
+                seed = next_seed(seed);
+                amount * (f64::from(seed) / 4_294_967_296.0)
+            }
+            Some(Input::Periodic(period)) if round % period as usize == 0 => amount,
+            None if round == 0 => amount,
+            _ => 0.,
+        };
         for &(i, j, weight) in &adjacency {
             let divisor = match route { Route::Copy => 1.0, Route::Split => f64::from(degree[i]) };
             next[j] += (prev[i] / divisor) * weight;
         }
         for (i, value) in next.iter_mut().enumerate() {
-            if matches!(format, Format::FixedPulseV2) {
+            if matches!(format, Format::FixedPulseV2 | Format::InputGraph) {
                 *value = *value * gains[i] + retain * prev[i];
             }
             if value.abs() > SIGNAL_LIMIT {

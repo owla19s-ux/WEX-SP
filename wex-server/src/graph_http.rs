@@ -48,7 +48,7 @@ fn response(r: &Record, result: bool, mut code: Code) -> Reply {
     if !r.edits.is_empty() { value["edits"] = json!(&r.edits); }
     if matches!(r.state, Phase::Running { mode: disk::Mode::Paused, .. }) {
         value["gain_enabled"] = json!(serde_json::from_str::<serde_json::Value>(&r.snapshot)
-            .is_ok_and(|spec| spec["format"] == "fixed-pulse-v2"));
+            .is_ok_and(|spec| matches!(spec["format"].as_str(), Some("fixed-pulse-v2" | "input-graph-v1"))));
     }
     if let Some(saved) = &r.checkpoint {
         value["checkpoint_round"] = json!(saved.frame.round);
@@ -67,6 +67,7 @@ fn response(r: &Record, result: bool, mut code: Code) -> Reply {
         if let Some(handoff) = outcome.result(&r.id) {
             value["result"] = json!(handoff.value);
             value["format"] = if r.is_probe() { json!("mechanism-http-result-v1") }
+                else if r.is_input_graph() { json!("input-graph-http-result-v1") }
                 else { json!("fixed-pulse-http-result-v1") };
         } else {
             code = Code::CONFLICT

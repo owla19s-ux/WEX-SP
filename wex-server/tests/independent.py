@@ -446,3 +446,39 @@ for plan, channels in [
             cli(clean, "graph-import", data=blob)
             assert cli(clean, "graph-export", "trial.restart") == blob
         print("PASS mechanism pause, step, corruption, restart and archive", plan["format"])
+
+# A deterministic input stream must stay aligned across a paused gain edit
+# and a complete engine process replacement.
+with pc_directory("stream") as work, ExitStack() as stack:
+    root = Path(work)
+    engine = launch("graph-engine", "25")
+    manager = serve()
+    stream = dict(format="input-graph-v1", input={"random":11}, nodes=["a"], edges=[],
+                  source="a", amount=1, observers=["a"], rounds=60, route="copy",
+                  parameters=dict(gains=[1], retain=0, threshold=0))
+    request("race", json.dumps(stream).encode(), 202)
+    until(lambda: request("race").get("round", 0) >= 4)
+    assert command(origin, "pause", 0) == 202
+    until(lambda: request("race").get("phase") == "paused")
+    frozen = request("race")
+    assert frozen["gain_enabled"]
+    changed = post("gain", dict(cell="a", gain=-2, revision=frozen["revision"]), 200)
+    stop(engine)
+    engine = launch("graph-engine")
+    until(record("race").exists)
+    post("recover", {"target":"stream"}, 202)
+    until(record("stream").exists)
+    result = request("stream/result")
+    assert result["format"] == "input-graph-http-result-v1"
+    assert result["edits"] == changed["edits"]
+    seed = 11
+    for index, value in enumerate(result["result"]["observations"][0]["signal"]):
+        seed = (seed * 1664525 + 1013904223) % (1 << 32)
+        assert value == seed / (1 << 32) * (1 if index < frozen["round"] else -2)
+    stop(manager)
+    with pc_directory("vault") as vault, pc_directory("clean") as clean:
+        cli(vault, "graph-archive", work, "trial", "stream")
+        blob = cli(vault, "graph-export", "trial.stream")
+        cli(clean, "graph-import", data=blob)
+        assert cli(clean, "graph-export", "trial.stream") == blob
+    print("PASS seeded input, gain edit, process restart and archive replay")

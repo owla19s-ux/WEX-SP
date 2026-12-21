@@ -220,11 +220,18 @@ try {
         const {nodes, edges, observers, rounds, parameters:p} = input;
         const observations = observers.map(cell=>({cell,signal:[]}));
         let clipped_values = 0;
+        let seed = input.input?.random;
         let last = new Map(nodes.map(id=>[id,0]));
         for (let r=0; r<rounds; r++) {
+            let drive = r===0 ? input.amount : 0;
+            if (input.input?.periodic) drive = r%input.input.periodic===0 ? input.amount : 0;
+            if (seed!==undefined) {
+                seed = (Math.imul(seed,1664525)+1013904223)>>>0;
+                drive = input.amount*(seed/4294967296);
+            }
             const next = new Map();
             for (const [i,id] of nodes.entries()) {
-                let incoming = !r && id===input.source ? input.amount : 0;
+                let incoming = id===input.source ? drive : 0;
                 for (const edge of edges.filter(e=>e.to===id)) {
                     const n = input.route==="copy" ? 1 : edges.filter(e=>e.from===edge.from).length;
                     incoming += last.get(edge.from)/n*edge.weight;
@@ -241,13 +248,17 @@ try {
         }
         return {rounds,clipped_values,observations};
     }
-    for (const version of [1,2]) for (const route of ["copy","split"]) {
+    for (const version of [1,2,3,4]) for (const route of ["copy","split"]) {
         const id = "ref-"+version+"-"+route;
         const input = {format:"fixed-pulse-v"+version,route,nodes:["s","a","b","c"],
             source:"s",amount:1,rounds:18,observers:["c","b","s","a"],
             edges:[["s","a",1],["s","b",-0.5],["a","c",2],["b","c",1],["c","s",100]]
                 .map(([from,to,weight])=>({from,to,weight}))};
-        if (version===2) input.parameters={gains:[1,0.5,-1,2],retain:0.5,threshold:0.25};
+        if (version>2) {
+            input.format="input-graph-v1";
+            input.input=version===3 ? {periodic:3} : {random:11};
+        }
+        if (version>=2) input.parameters={gains:[1,0.5,-1,2],retain:0.5,threshold:0.25};
         const expected = reference(input);
         const call = method=>evalPage(`(async()=>{
             const {graphClient}=await import("/demo/graph-client.js");
@@ -257,7 +268,7 @@ try {
         await retry(async()=> (await call("status")).status==="completed",id);
         assert.deepEqual((await call("result")).result,expected,id);
     }
-    console.log("Node round parity through browser: V1/V2 copy, split, feedback and retention");
+    console.log("Node round parity through browser: V1/V2, periodic, seeded random, copy, split, feedback and retention");
     await click("start");
     await phase("running");
     assert.ok(!(await readdir(graphs)).includes(".store.lock"));
