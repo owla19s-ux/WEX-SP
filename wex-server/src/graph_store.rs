@@ -18,7 +18,7 @@ fn engine_for(snapshot: &str) -> &'static str {
     #[derive(Deserialize)]
     struct Header { format: String }
     match serde_json::from_str::<Header>(snapshot) {
-        Ok(h) if matches!(h.format.as_str(), "capacity-probe-v1" | "clock-probe-v1") => PROBE,
+        Ok(h) if matches!(h.format.as_str(), "capacity-probe-v1" | "clock-probe-v1" | "capacity-probe-v2" | "clock-probe-v2") => PROBE,
         _ => ENGINE,
     }
 }

@@ -76,6 +76,14 @@ fn execute() -> Result<Value, &'static str> {
                     "dropped": tick.dropped, "batches": state.waiting_batches()}))
             })
         }
+        Plan::Receiver { capacity, depth, gain, retain, threshold, inputs } => {
+            let state = wex_sp_parity::mechanism::ReceiverState::new(capacity, depth, gain, retain, threshold)?;
+            run(state, inputs, until, checkpoint, |state, input| Ok(json!(state.step(input)?)))
+        }
+        Plan::Positive { inputs } => run(ClockPair::<f64>::default(), inputs, until, checkpoint, |state, input| {
+            let rising = state.advance_positive(input);
+            Ok(json!({"rising": rising, "outputs": state.outputs()}))
+        }),
         Plan::Clock { inputs } => run(ClockPair::default(), inputs, until, checkpoint, |state, input| {
             let rising = state.advance(input);
             Ok(json!({"rising": rising, "outputs": state.outputs()}))

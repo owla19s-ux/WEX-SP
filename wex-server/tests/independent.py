@@ -381,6 +381,9 @@ with pc_directory("work") as work, ExitStack() as stack:
 # Same control and archive paths as pulse tasks. Pause with nonempty FIFO
 # or held-high clocks, then compare every channel against a fresh run.
 for plan, channels in [
+    (dict(format="capacity-probe-v2", capacity=0, depth=1, gain=2, retain=0, threshold=8,
+          inputs=[[10, 0]] * 40), 11),
+    (dict(format="clock-probe-v2", inputs=[[i+1, 0.5, 2] for i in range(40)]), 4),
     (dict(format="capacity-probe-v1", capacity=1, depth=2,
           inputs=[[3, -1]] * 40), 7),
     (dict(format="clock-probe-v1", inputs=[[i, 1, 1] for i in range(40)]), 4),
@@ -397,7 +400,9 @@ for plan, channels in [
         frozen = request("race")
         assert not frozen["gain_enabled"]
         assert len(frozen["checkpoint_signals"]) == channels
-        if channels == 7:
+        if channels == 11:
+            assert frozen["checkpoint_signals"]["output"] == 20
+        elif channels == 7:
             assert frozen["checkpoint_signals"]["actual_2"] == -0.25
         else:
             assert frozen["checkpoint_signals"]["rising_1"] == 0
@@ -411,7 +416,12 @@ for plan, channels in [
         source = record("race").read_bytes()
         damaged = json.loads(source)
         memory = damaged["checkpoint"]["memory"]
-        if channels == 7:
+        if channels == 11:
+            memory["receiver"]["output"] = 0
+        elif plan["format"] == "clock-probe-v2":
+            assert stepped["checkpoint_signals"]["output_1"] == 1
+            memory["positive"]["previous"][0] = False
+        elif channels == 7:
             memory["capacity"]["transit"][0] = 0
         else:
             memory["clock"]["previous"][0] = False

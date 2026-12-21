@@ -194,3 +194,21 @@ includes parsing and validation over 1000 rounds. Checkpoint timings cover
 in-memory JSON at round 500. Resume includes validation and the remaining
 500 rounds. VmHWM covers the entire case including test buffers. No disk
 sync or archive costs are included. Compare only matching builds and hosts.
+
+## Versioned receiver and clock jobs
+
+The new formats model bounded synthetic subsets of 2.11. They accept the
+same request envelope as the v1 probes and are independent of fixed-pulse-v2.
+
+    {"format":"capacity-probe-v2","capacity":5,"depth":1,"gain":2,"retain":0,"threshold":8,"inputs":[[10,0],[0,0],[0,0]]}
+    {"format":"clock-probe-v2","inputs":[[1,2,0],[2,3,0],[3,0,-1],[4,0.5,2],[0,0,0]]}
+
+Rows represent source levels, visible at the destination one round later.
+In capacity v2, zero bypasses limiting. Signed arrivals consume absolute
+capacity in FIFO order. Per-line served counts absolute service before
+cancellation. Output uses net arrivals times gain plus retained previous
+output, clipped to +/-1e9, then zeroed strictly below threshold magnitude.
+Clipped counts are reported separately. Clock v2 samples on a transition
+from nonpositive to positive, including fractional levels. V1 keeps the
+zero service budget and integer level-1 predicate for existing snapshots.
+The maximum channel count for these new jobs is 11 (88 KB of doubles).

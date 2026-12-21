@@ -44,6 +44,12 @@ impl<const N: usize> Receiver<N> {
     /// Input arrives next round. Service precedes eviction of the newest excess batch.
 
     pub fn step(&mut self, input: [f64; N]) -> Result<Tick<N>, &'static str> {
+        self.step_observed(input, |_, _| {})
+    }
+
+    pub(crate) fn step_observed(&mut self, input: [f64; N], mut on_part: impl FnMut(usize, f64))
+        -> Result<Tick<N>, &'static str>
+    {
         self.validate()?;
         if !input.iter().chain(self.waiting.iter().flatten()).chain(&self.transit)
             .map(|x| x.abs()).sum::<f64>().is_finite()
@@ -60,8 +66,9 @@ impl<const N: usize> Receiver<N> {
             let Some(batch) = self.waiting.front_mut() else { break };
             let demand = batch.iter().map(|x| x.abs()).sum::<f64>();
             let fraction = (budget / demand).min(1.0);
-            for (out, left) in tick.actual.iter_mut().zip(batch) {
+            for (line, (out, left)) in tick.actual.iter_mut().zip(batch).enumerate() {
                 let amount = *left * fraction;
+                on_part(line, amount);
                 *out += amount;
                 *left -= amount;
             }
