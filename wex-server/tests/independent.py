@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as sta
     assert engine.poll() is None
     server = serve()
     request("lost", payload, 202)
-    until(lambda: request("lost").get("round", 0) > 0)
+    until(lambda: request("lost").get("checkpoint_round", 0) >= 10)
     stop(engine)
     assert request("lost")["error"] == "graph_interrupted"
     engine = launch("graph-engine")
@@ -132,6 +132,41 @@ with tempfile.TemporaryDirectory(prefix="graph pc ") as work, ExitStack() as sta
     server = serve()
     assert sorted(p.name for p in inbox.iterdir()) == ["live", "lost", "solo"]
     assert request("lost")["status"] == "interrupted"
+    # An interrupted task remains terminal. Explicit recovery creates a new ID.
+    original = record("lost").read_bytes()
+    frame = json.loads(original)["checkpoint"]["frame"]
+    assert 10 <= frame["round"] < 100
+    assert request("lost")["checkpoint_round"] == frame["round"]
+
+    def reject_recovery(source, target):
+        result = sp.run([binary, work, "graph-recover", source, target],
+                        capture_output=True, timeout=4)
+        assert result.returncode != 0
+        assert not slot.exists()
+
+    reject_recovery("live", "unused")
+    reject_recovery("lost", "solo")
+    reject_recovery("lost", "lost")
+    damaged = json.loads(original)
+    damaged["checkpoint"]["frame"]["values"][0] += 1
+    record("lost").write_text(json.dumps(damaged))
+    reject_recovery("lost", "unused")
+    record("lost").write_bytes(original)
+    assert not record("unused").exists()
+    reply = cli(work, "graph-recover", "lost", "continued").decode()
+    assert f"checkpoint={frame['round']}" in reply
+    until(record("continued").exists)
+    assert request("continued/result")["result"] == baseline
+    assert record("lost").read_bytes() == original
+    assert "checkpoint" not in json.loads(record("continued").read_bytes())
+    reject_recovery("lost", "continued")
+    until((inbox / "continued").exists)
+    stop(server)
+    with tempfile.TemporaryDirectory() as vault:
+        cli(vault, "graph-archive", work, "trial", "continued")
+        archive = json.loads(cli(vault, "graph-export", "trial.continued"))
+        assert archive["task"]["state"]["Completed"] == baseline
+    print("PASS explicit recovery, corrupt checkpoint rejection, immutable source and archive")
     print(f"PASS standalone, service killed at {before}, offline completion at 100, replay and engine loss")
 
 # Race independent browser-facing and management processes at one revision.
@@ -181,12 +216,14 @@ with tempfile.TemporaryDirectory() as work, ExitStack() as stack:
     assert command(origin, "pause", 0) == 202
     until(lambda: request("race").get("phase") == "paused")
     frozen = request("race")
+    assert frozen["checkpoint_round"] == frozen["round"]
     with ThreadPoolExecutor(2) as pool:
         codes = list(pool.map(lambda base: command(base, "step", frozen["revision"]), [direct, origin]))
     assert sorted(codes) == [202, 409], codes
     until(lambda: request("race").get("phase") == "paused")
     stepped = request("race")
     assert stepped["round"] == frozen["round"] + 1
+    assert stepped["checkpoint_round"] == stepped["round"]
     assert command(origin, "resume", frozen["revision"]) == 409
     assert command(origin, "set-weight", stepped["revision"]) == 400
     stop(manager)

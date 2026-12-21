@@ -45,6 +45,9 @@ fn response(r: &Record, result: bool, mut code: Code) -> Reply {
         }
         _ => (),
     }
+    if let Some(saved) = &r.checkpoint {
+        value["checkpoint_round"] = json!(saved.frame.round);
+    }
     if let Phase::Failed(reason) = &r.state {
         value["error"] = json!(reason)
     }

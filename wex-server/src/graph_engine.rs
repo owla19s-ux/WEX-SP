@@ -72,9 +72,10 @@ impl GraphTasks {
         };
         match job.state {
             State::Queued => {
+                job.check_frame()?;
                 job.state = State::Running {
-                    round: 0,
-                    total: 0,
+                    round: job.checkpoint.as_ref().map_or(0, |c| c.frame.round),
+                    total: job.checkpoint.as_ref().map_or(0, |c| c.frame.report.rounds),
                     revision: 0,
                     mode: Mode::Batch,
                 };
@@ -135,12 +136,14 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
         if let Some(mut job) = next.take() {
             let snapshot = job.snapshot.clone();
             let mut error = None;
-            let result = graph::run_observed(&snapshot, |round, total| {
+            let saved = job.checkpoint.take().map(|s| s.frame);
+            let result = graph::run_from(&snapshot, saved, |round, values, report| {
+                let total = report.rounds;
                 if error.is_some() {
                     return;
                 }
                 if ms > 0 {
-                    error = tasks.boundary(&job.id, round, total, ms).err();
+                    error = tasks.boundary(&job.id, round, report, values, ms).err();
                 } else if round == 1 || round % 100 == 0 {
                     job.state = State::Running {
                         round,
@@ -148,8 +151,11 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
                         revision: 0,
                         mode: Mode::Batch,
                     };
-                    error = tasks
-                        .guard()
+                    let frame = graph::Checkpoint {
+                        round, values: values.to_vec(), report: report.clone(),
+                    };
+                    error = job.save_frame(frame)
+                        .and_then(|_| tasks.guard())
                         .and_then(|_guard| tasks.write_to(&job, tasks.slot()))
                         .err();
                 }
@@ -157,6 +163,7 @@ pub(crate) fn run_mode(dir: &str, ms: u64, web: bool) -> io::Result<()> {
             if let Some(e) = error {
                 return Err(e);
             }
+            job.checkpoint = None;
             job.state = match result {
                 Ok(report) => State::Completed(report),
                 Err(_) => State::Failed("invalid_graph_spec".into()),
@@ -261,7 +268,8 @@ impl GraphTasks {
         Ok(r)
     }
 
-    fn boundary(&self, id: &str, round: usize, total: usize, ms: u64) -> io::Result<()> {
+    fn boundary(&self, id: &str, round: usize, report: &Report, values: &[f64], ms: u64) -> io::Result<()> {
+        let total = report.rounds;
         let deadline = std::time::Instant::now() + Duration::from_millis(ms);
         loop {
             {
@@ -293,6 +301,11 @@ impl GraphTasks {
                 *seen = round;
                 *count = total;
                 if entering || *mode != prev {
+                    if round == 1 || round % 10 == 0 || *mode == Mode::Paused {
+                        r.save_frame(graph::Checkpoint {
+                            round, values: values.to_vec(), report: report.clone(),
+                        })?;
+                    }
                     self.write_to(&r, self.slot())?;
                 }
                 if leave {
@@ -302,4 +315,33 @@ impl GraphTasks {
             thread::sleep(Duration::from_millis(ms.clamp(1, 25)));
         }
     }
+}
+
+
+// Recovery is explicit and always creates a distinct task. The prior
+// interruption and its terminal notice stay immutable.
+pub(crate) fn recover(dir: &str, source: &str, target: &str) -> io::Result<()> {
+    if !cfg!(target_os = "linux") || !valid(source) || !valid(target) || source == target {
+        return Err(io::Error::other("invalid recovery request"));
+    }
+    let tasks = GraphTasks::open(Path::new(dir))?;
+    let _guard = tasks.guard()?;
+    if tasks.load(tasks.slot())?.is_some() {
+        return Err(io::Error::other("slot occupied; start engine to finalize interrupted work first"));
+    }
+    if tasks.load(tasks.path(target))?.is_some() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let mut job = tasks.load(tasks.path(source))?
+        .filter(|r| r.id == source && matches!(&r.state, State::Failed(e) if e == "graph_interrupted"))
+        .ok_or_else(|| io::Error::other("expected interrupted source"))?;
+    job.check_frame()?;
+    let saved = job.checkpoint.take().ok_or_else(|| io::Error::other("no checkpoint"))?;
+    let round = saved.frame.round;
+    job.id = target.to_owned();
+    job.state = State::Queued;
+    job.save_frame(saved.frame)?;
+    tasks.write_to(&job, tasks.slot())?;
+    println!("queued id={target} source={source} checkpoint={round}");
+    Ok(())
 }

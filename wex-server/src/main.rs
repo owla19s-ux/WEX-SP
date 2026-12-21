@@ -7,7 +7,7 @@ use std::path::Path;
 use wex_sp_parity::tasks::{Store, Task};
 use wex_sp_parity::vault::{archive_completed, Vault};
 
-const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT [VAULT_DIR]]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import\n       wex-sp-parity VAULT_DIR graph-archive RUNTIME_DIR PROJECT TASK_ID | graph-export ARCHIVE_ID | graph-import\n       wex-sp-parity STORE_DIR graph-engine [ROUND_MS] | graph-web ROUND_MS | graph-submit ID | serve-engine PORT";
+const USAGE: &str = "usage: wex-sp-parity STORE_DIR submit REQUEST_ID SEED | status REQUEST_ID | run REQUEST_ID | serve [PORT [VAULT_DIR]]\n       wex-sp-parity VAULT_DIR archive RUNTIME_DIR PROJECT TASK_ID | inspect ARCHIVE_ID | export ARCHIVE_ID | import\n       wex-sp-parity VAULT_DIR graph-archive RUNTIME_DIR PROJECT TASK_ID | graph-export ARCHIVE_ID | graph-import\n       wex-sp-parity STORE_DIR graph-engine [ROUND_MS] | graph-web ROUND_MS | graph-submit ID | graph-recover SOURCE NEW_ID | serve-engine PORT";
 
 fn print_task(task: Task) {
     let receipt = task.receipt();
@@ -24,6 +24,8 @@ fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, USAGE);
     match args.as_slice() {
+        [dir, op, source, target] if op == "graph-recover" =>
+            return graph_store::recover(dir, source, target),
         [dir, op, ms] if op == "graph-web" =>
             return graph_store::run_mode(dir, ms.parse().map_err(|_| invalid())?, true),
         [dir, op, port] if op == "serve-engine" =>

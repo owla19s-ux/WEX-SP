@@ -63,14 +63,14 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
     pub cell: String,
     /// Values after each completed round. Index 0 is round 1.
     pub signal: Vec<f64>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub rounds: usize,
     pub clipped_values: usize,
@@ -92,6 +92,24 @@ pub fn run(config: &str) -> Result<Report, Error> {
 
 /// Notify the local runner after a whole round. No control or I/O in the kernel.
 pub fn run_observed(config: &str, mut after: impl FnMut(usize, usize)) -> Result<Report, Error> {
+    run_from(config, None, |round, _, report| after(round, report.rounds))
+}
+
+/// State at a completed round. The next round reads only these values.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    pub round: usize,
+    pub values: Vec<f64>,
+    pub report: Report,
+}
+
+/// Continue without injecting the initial pulse or replaying earlier rounds.
+pub fn run_from(
+    config: &str,
+    saved: Option<Checkpoint>,
+    mut after: impl FnMut(usize, &[f64], &Report),
+) -> Result<Report, Error> {
     if config.len() > MAX_CONFIG_BYTES {
         return Err(Error::Invalid("specification is too large"));
     }
@@ -145,9 +163,29 @@ pub fn run_observed(config: &str, mut after: impl FnMut(usize, usize)) -> Result
         report.observations.push(Observation { cell: id, signal: Vec::with_capacity(rounds) });
     }
 
-    let mut prev = vec![0.0; nodes.len()];
+    let (start, mut prev) = if let Some(cp) = saved {
+        let valid = |x: &f64| x.is_finite() && x.abs() <= SIGNAL_LIMIT;
+        if !(1..=rounds).contains(&cp.round)
+            || cp.values.len() != nodes.len()
+            || !cp.values.iter().all(valid)
+            || cp.report.rounds != rounds
+            || cp.report.clipped_values > cp.round * nodes.len()
+            || cp.report.observations.len() != report.observations.len()
+            || cp.report.observations.iter().zip(&report.observations).zip(&watch_indices)
+                .any(|((old, expected), &i)| old.cell != expected.cell
+                    || old.signal.len() != cp.round
+                    || !old.signal.iter().all(valid)
+                    || old.signal.last() != cp.values.get(i))
+        {
+            return Err(Error::Invalid("invalid pulse checkpoint"));
+        }
+        report = cp.report;
+        (cp.round, cp.values)
+    } else {
+        (0, vec![0.0; nodes.len()])
+    };
     let mut next = vec![0.0; nodes.len()];
-    for round in 0..rounds {
+    for round in start..rounds {
         next.fill(0.0);
         if round == 0 { next[from] = amount; }
         for &(i, j, weight) in &adjacency {
@@ -164,7 +202,7 @@ pub fn run_observed(config: &str, mut after: impl FnMut(usize, usize)) -> Result
             observer.signal.push(next[i]);
         }
         std::mem::swap(&mut prev, &mut next);
-        after(round + 1, rounds);
+        after(round + 1, &prev, &report);
     }
     Ok(report)
 }
@@ -232,5 +270,29 @@ mod tests {
         let mut d = fixture(false); d["amount"] = json!(1000001); variants.push(d);
         assert!(variants.iter().all(|d| run(&d.to_string()).is_err()));
         assert!(run(&" ".repeat(MAX_CONFIG_BYTES + 1)).is_err());
+    }
+}
+
+
+#[cfg(test)]
+mod continuation {
+    use super::*;
+
+    #[test]
+    fn feedback_continues_from_next_round_with_prefix_and_clip_count() {
+        let input = r#"{"format":"fixed-pulse-v1","nodes":["a","b"],
+            "edges":[{"from":"a","to":"b","weight":100},{"from":"b","to":"a","weight":-100}],
+            "source":"a","amount":1000000,"route":"copy","rounds":17,"observers":["a","b"]}"#;
+        let mut saved = None;
+        let baseline = run_from(input, None, |round, values, report| {
+            if round == 8 {
+                saved = Some(Checkpoint { round, values: values.to_vec(), report: report.clone() });
+            }
+        }).unwrap();
+        let mut executed = Vec::new();
+        let resumed = run_from(input, saved, |i, _, _| executed.push(i)).unwrap();
+        assert_eq!(executed, (9..=17).collect::<Vec<_>>());
+        assert!(baseline.clipped_values > 0);
+        assert_eq!(baseline, resumed);
     }
 }

@@ -14,8 +14,7 @@ separate terminals, with RUN pointing to the same existing directory.
 The optional delay is milliseconds between rounds (0 to 1000, default 0).
 The server prints a loopback origin and uses the existing demo graph routes.
 PUT returns 202 on durable enqueue, even when the engine is offline. Status
-is pending with phase queued or running. Running progress is sampled and
-does not represent a resumable checkpoint. GET result returns the existing
+is pending with phase queued or running. Running progress and checkpoint_round are separate. GET result returns the existing
 fixed-pulse report. The server receives one terminal notice per task in
 .graph-received, including notices left in .graph-outbox while offline.
 
@@ -58,8 +57,7 @@ action pause, step or resume. As on submission use same-origin JSON and
 the demo marker. A 202 reserves that revision, poll until the engine
 confirms the new phase. A stale revision or invalid transition returns
 409. A step finishes exactly one round, then pauses or finishes the task.
-Batch mode (zero delay) cannot be controlled. This is not a checkpoint:
-losing a paused engine interrupts the task. No changes to graph structure
+Batch mode (zero delay) cannot be controlled. Losing a paused engine interrupts the task. No changes to graph structure
 or weights are accepted. Interactive mode persists progress every round,
 so use batch mode for throughput measurements.
 
@@ -86,3 +84,24 @@ A graph-web task can also be archived after publication when management
 has never started in this runtime. Archive reads the immutable result only.
 It neither creates the management lock nor exports an active slot. If a
 management process has the store open, stop it before offline archive.
+
+## Explicit continuation after interruption
+
+In a trusted Linux runtime, restart the independent engine to finalize a lost
+worker. It does not automatically replay the task. For an interrupted record
+with checkpoint_round, choose a fresh ID and run
+
+    target/debug/wex-sp-parity "$RUN" graph-recover original continued
+
+The single slot must be free. Keep the original directory and engine version.
+The original interruption remains unchanged. Query continued normally.
+Its first calculation is the round after the saved boundary. Previously
+completed rounds after the checkpoint can be computed again. This operation
+continues the fixed-pulse state only, not the old pause mode or control revision.
+
+Interactive mode saves the first round, every tenth round and confirmed
+pauses including single steps. Batch saves the first and every hundredth.
+The state, observation prefix and cumulative clip count are committed with
+the slot. A local checksum detects accidental changes, not malicious files.
+Old tasks without a checkpoint cannot be continued. The completed report
+does not carry the checkpoint and remains compatible with manual archive.
