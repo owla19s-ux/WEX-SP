@@ -255,6 +255,7 @@ pub(crate) fn engine_page(dir:&Path)->io::Result<()> {
     let app=graph_routes()
         .route("/demo/graph",get(||async{Html(include_str!("graph.html"))}))
         .route("/demo/graph.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("graph.js"))}))
+        .route("/demo/graph-client.js",get(||async{([(header::CONTENT_TYPE,"text/javascript; charset=utf-8")],include_str!("graph-client.js"))}))
         .layer(middleware::from_fn_with_state(api.clone(),local_only))
         .with_state(api);
     let rt=tokio::runtime::Builder::new_current_thread().enable_all().build()?;

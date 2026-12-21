@@ -185,6 +185,34 @@ try {
     const round = ()=>evalPage('document.querySelector("progress").value');
     await cdp("Page.navigate",{url:page});
     await retry(()=>evalPage('Boolean(document.querySelector("#start") && document.readyState==="complete")'),"graph page");
+    // A second UI can use the module without the demo's DOM or local storage.
+    const checked = await evalPage(`(async()=>{
+        const {pulseSnapshot,graphClient}=await import("/demo/graph-client.js");
+        const input={format:"fixed-pulse-v1",nodes:["a","b"],source:"a",route:"split",
+            amount:0.25,rounds:3,observers:["b"],edges:[{from:"a",to:"b",weight:2}]};
+        const snapshot=pulseSnapshot(input);
+        input.edges[0].weight=3;
+        const errors=[];
+        for(const bad of [{retain:1},{rounds:1001},{nodes:["a","a"]},{observers:["missing"]},
+                {edges:[{...input.edges[0],delay:2}]},{edges:[...input.edges,...input.edges]}]){
+            try{await graphClient.submit("unsupported",{...input,...bad});}
+            catch(e){errors.push(e.message);}
+        }
+        await graphClient.submit("module-case",snapshot);
+        return errors;
+    })()`);
+    assert.deepEqual(checked,["unsupported_graph_format","invalid_rounds","invalid_node_id",
+        "invalid_observers","invalid_edge","invalid_edge"]);
+    await retry(()=>evalPage(`(async()=>{
+        const {graphClient}=await import("/demo/graph-client.js");
+        return (await graphClient.status("module-case")).status==="completed";
+    })()`),"module task");
+    assert.deepEqual(await evalPage(`(async()=>{
+        const {graphClient}=await import("/demo/graph-client.js");
+        return (await graphClient.result("module-case")).result.observations[0].signal;
+    })()`),[0,0.5,0]);
+    assert.ok(!(await readdir(graphs)).includes("graph-v1-unsupported.json"));
+    console.log("Independent browser client: snapshot isolation and unsupported inputs passed");
     await click("start");
     await phase("running");
     assert.ok(!(await readdir(graphs)).includes(".store.lock"));

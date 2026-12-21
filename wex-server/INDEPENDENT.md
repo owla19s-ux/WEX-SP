@@ -62,3 +62,22 @@ Batch mode (zero delay) cannot be controlled. This is not a checkpoint:
 losing a paused engine interrupts the task. No changes to graph structure
 or weights are accepted. Interactive mode persists progress every round,
 so use batch mode for throughput measurements.
+
+## Reusing the browser client
+
+In graph-web mode, a same-origin ES module can import graphClient and
+pulseSnapshot from /demo/graph-client.js. The client does not depend on
+demo controls, store the current task or resubmit on page load.
+
+    const snapshot = pulseSnapshot(input);
+    const receipt = await graphClient.submit(id, snapshot);
+    const status = await graphClient.status(id);
+
+Map the supported model explicitly before submission. Reject unsupported
+mechanisms before conversion. The snapshot builder checks fixed-pulse-v1
+fields and references, copies arrays and edges, and preserves edge order.
+It cannot detect semantics already discarded by a caller. Keep the ID and
+snapshot together for retries. Use status on reconnect. Only after confirmed
+completion call graphClient.result(id). For interactive operations pass
+graphClient.control(id, action, status.revision) and refresh on conflict.
+This module does not grant remote pages access to the engine.

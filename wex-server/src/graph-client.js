@@ -1,0 +1,52 @@
+// Same-origin client for the fixed-pulse engine. No UI state, implicit retries or storage.
+function check(ok, reason) {
+    if (!ok) throw new Error(reason);
+}
+
+export function pulseSnapshot(input) {
+    const {format, nodes, edges, source, route, amount, rounds, observers, ...extra} = input;
+    check(format === "fixed-pulse-v1" && !Object.keys(extra).length, "unsupported_graph_format");
+    check(Array.isArray(nodes) && nodes.length >= 1 && nodes.length <= 512, "invalid_nodes");
+    const ids = new Set(nodes);
+    check(ids.size === nodes.length && nodes.every(id => typeof id === "string" &&
+        /^[A-Za-z0-9_-]{1,48}$/.test(id)), "invalid_node_id");
+    check(ids.has(source) && ["copy", "split"].includes(route), "invalid_pulse_route");
+    check(Number.isFinite(amount) && Math.abs(amount) <= 1e6, "invalid_pulse_amount");
+    check(Number.isInteger(rounds) && rounds >= 1 && rounds <= 1000, "invalid_rounds");
+    check(Array.isArray(observers) && observers.length >= 1 && observers.length <= 32 &&
+        new Set(observers).size === observers.length && observers.every(id => ids.has(id)), "invalid_observers");
+    check(Array.isArray(edges) && edges.length <= 2048, "invalid_edges");
+    const seen = new Set();
+    const links = edges.map(({from, to, weight, ...other}) => {
+        const key = from + ":" + to;
+        check(!Object.keys(other).length && ids.has(from) && ids.has(to) && !seen.has(key) &&
+            Number.isFinite(weight) && Math.abs(weight) <= 100, "invalid_edge");
+        seen.add(key);
+        return {from, to, weight};
+    });
+    // Keep edge order: floating-point accumulation depends on it.
+    return {format, nodes:[...nodes], source, amount, route, rounds, observers:[...observers], edges:links};
+}
+
+async function request(id, suffix="", method="GET", data) {
+    check(typeof id === "string" && /^[a-z0-9_-]{1,64}$/.test(id), "invalid_task_id");
+    const reply = await fetch("/demo/v1/graph-tasks/"+id+suffix, {
+        method, headers:{"X-Wex-Demo":"1","Content-Type":"application/json"},
+        body:JSON.stringify(data), signal:AbortSignal.timeout(4000), mode:"same-origin", redirect:"error"
+    });
+    const value = await reply.json();
+    if (!reply.ok) throw Object.assign(new Error(value.error || "graph_request_failed"), {status:reply.status});
+    check(value.id === id, "unexpected_task_id");
+    return value;
+}
+
+export const graphClient = Object.freeze({
+    submit: (id, input) => request(id, "", "PUT", pulseSnapshot(input)),
+    status: id => request(id),
+    result: id => request(id, "/result"),
+    control(id, action, revision) {
+        check(["pause","step","resume"].includes(action), "unsupported_control");
+        check(Number.isSafeInteger(revision) && revision >= 0, "invalid_revision");
+        return request(id, "/control", "POST", {action, revision});
+    }
+});

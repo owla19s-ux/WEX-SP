@@ -1,4 +1,4 @@
-"use strict";
+import {graphClient} from "./graph-client.js";
 const el = id => document.getElementById(id);
 const nodes = Array.from({length:100}, (_, i) => "b" + (1+Math.floor(i/20)) + "c" + (1+i%20));
 const spec = {
@@ -16,15 +16,6 @@ function controls(active) {
             current.phase !== (key === "pause" ? "running" : "paused");
     }
 }
-async function request(id, suffix="", method="GET", data) {
-    const reply=await fetch("/demo/v1/graph-tasks/"+id+suffix, {
-        method, headers:{"X-Wex-Demo":"1","Content-Type":"application/json"},
-        body:JSON.stringify(data),signal:AbortSignal.timeout(4000)
-    });
-    const value=await reply.json();
-    if (!reply.ok) throw new Error(value.error || "请求失败");
-    return value;
-}
 async function show(action) {
     if (busy) return;
     const id=action==="start" || action==="open" ? el("task").value : current.id;
@@ -39,9 +30,9 @@ async function show(action) {
     if (action!=="poll") el("error").textContent="";
     let again=false;
     try {
-        if (action==="start") current=await request(id,"","PUT",spec);
-        else if (action==="open" || action==="poll") current=await request(id);
-        else current=await request(id,"/control","POST",{action,revision:current.revision});
+        if (action==="start") current=await graphClient.submit(id,spec);
+        else if (action==="open" || action==="poll") current=await graphClient.status(id);
+        else current=await graphClient.control(id,action,current.revision);
         try { localStorage.setItem("lastGraph",id); } catch { /* manual lookup remains available */ }
         const phase=current.phase || current.status;
         el("state").textContent=id+" · "+(names[phase] || phase);
@@ -52,7 +43,7 @@ async function show(action) {
         el("signals").replaceChildren();
         again=current.status==="pending";
         if (phase==="completed") {
-            const {result}=await request(id,"/result");
+            const {result}=await graphClient.result(id);
             el("progress").max=result.rounds;
             el("progress").value=result.rounds;
             el("round").textContent=result.rounds+" / "+result.rounds;
