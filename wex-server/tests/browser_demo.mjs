@@ -364,6 +364,41 @@ try {
     assert.equal(restored.edits.length,1);
     assert.deepEqual(restored.result,edited.result);
     console.log("Browser explicit recovery preserved one paused edit and its source");
+    for (const [kind, channel, value] of [
+        ["capacity","actual_2",-0.25], ["clock","rising_1",1]
+    ]) {
+        const id="probe-"+kind;
+        await evalPage(`document.getElementById("task").value="${id}";
+            document.getElementById("plan").value="${kind}"`);
+        await click("start");
+        await phase("running");
+        await click("pause");
+        await phase("paused");
+        const at=await round();
+        assert.equal(await evalPage('document.getElementById("apply").disabled'),true);
+        assert.ok((await query(id)).checkpoint_signals);
+        await cdp("Page.reload");
+        await retry(()=>evalPage(`document.getElementById("task")?.value==="${id}" &&
+            document.getElementById("state").dataset.phase==="paused" &&
+            !!document.querySelector('[data-channel="${channel}"]')`),"reopen paused probe");
+        assert.equal(await round(),at);
+        await click("step");
+        await retry(()=>evalPage(`document.getElementById("state").dataset.phase==="paused" &&
+            document.getElementById("progress").value===${at+1}`),"probe step");
+        await click("resume");
+        await phase("completed");
+        await retry(()=>evalPage('!document.getElementById("replay").hidden'),"probe replay");
+        const before=await query(id+"/result");
+        assert.equal(before.format,"mechanism-http-result-v1");
+        assert.equal(await evalPage(`(()=>{
+            const frame=document.getElementById("frame");
+            frame.value=2;
+            frame.dispatchEvent(new Event("input"));
+            return Number(document.querySelector('[data-channel="${channel}"]').textContent.split(" · ")[1]);
+        })()`),value);
+        assert.deepEqual(await query(id+"/result"),before);
+        console.log("PASS browser checkpoint reconnect, step and read-only replay",kind);
+    }
 } finally {
     ws?.close();
     for (const child of children.reverse()) {

@@ -6,6 +6,41 @@ const spec = {
     observers:nodes.filter((_, i) => i%20 === 19),
     edges:nodes.slice(1).map((to,i) => ({from:nodes[i],to,weight:1}))
 };
+const probes = {
+    capacity: {format:"capacity-probe-v1", capacity:1, depth:2,
+        inputs:Array.from({length:100}, (_,i)=>[[3,-1],[2,-2],[7,-3]][i%10] || [0,0])},
+    clock: {format:"clock-probe-v1",
+        inputs:Array.from({length:100}, (_,i)=>[i+1, Number(i%4<2), Number(i%6<3)])}
+};
+const labels = {actual:"实际接收", pending:"待处理", dropped:"丢弃", batches:"排队批次",
+    rising:"上升沿", output:"输出"};
+function showChannels(entries) {
+    el("signals").replaceChildren(...entries.map(([key,value])=>{
+        const [kind,line]=key.split("_");
+        const li=document.createElement("li");
+        li.dataset.channel=key;
+        li.textContent=(labels[kind] || kind)+(line ? " "+line : "")+" · "+value;
+        return li;
+    }));
+}
+function clearSignals() {
+    el("signals").replaceChildren();
+    el("signalTitle").textContent="各板末格收到脉冲的轮次";
+    el("replay").hidden=true;
+    el("frame").oninput=null;
+}
+function replay(result) {
+    const slider=el("frame");
+    slider.max=result.rounds;
+    slider.value=result.rounds;
+    slider.oninput=()=>{
+        el("frameNumber").textContent=slider.value+" / "+result.rounds;
+        showChannels(result.observations.map(o=>[o.cell,o.signal[slider.valueAsNumber-1]]));
+    };
+    el("signalTitle").textContent="逐轮观察";
+    el("replay").hidden=false;
+    slider.oninput();
+}
 const names = {queued:"排队中",running:"运行中",pausing:"正在暂停",paused:"已暂停",
     stepping:"单步执行中",resuming:"正在继续",completed:"已完成",interrupted:"已中断"};
 let current, timer, busy=false;
@@ -37,7 +72,10 @@ async function show(action) {
     const target=el("target").value;
     let accepted=false;
     try {
-        if (action==="start") current=await graphClient.submit(id,spec);
+        if (action==="start") {
+            const probe=probes[el("plan").value];
+            current=probe ? await graphClient.submitMechanism(id,probe) : await graphClient.submit(id,spec);
+        }
         else if (action==="open" || action==="poll") current=await graphClient.status(id);
         else if (action==="apply") {
             current=await graphClient.setGain(id,el("cell").value,el("gain").valueAsNumber,current.revision);
@@ -65,14 +103,19 @@ async function show(action) {
             li.textContent=edit.cell+" · 第 "+(edit.after_round+1)+" 轮起 · "+edit.before+" → "+edit.gain+" · "+edit.source;
             return li;
         }));
-        el("signals").replaceChildren();
+        clearSignals();
+        if (current.checkpoint_signals) {
+            el("signalTitle").textContent="检查点观察 · 第 "+current.checkpoint_round+" 轮";
+            showChannels(Object.entries(current.checkpoint_signals));
+        }
         again=current.status==="pending";
         if (phase==="completed") {
-            const {result}=await graphClient.result(id);
+            const {format,result}=await graphClient.result(id);
             el("progress").max=result.rounds;
             el("progress").value=result.rounds;
             el("round").textContent=result.rounds+" / "+result.rounds;
-            for (const obs of result.observations) {
+            if (format==="mechanism-http-result-v1") replay(result);
+            else for (const obs of result.observations) {
                 const li=document.createElement("li");
                 li.textContent=obs.cell+" · "+(obs.signal.flatMap((v,i)=>v?[i+1]:[]).join(", ") || "无");
                 el("signals").append(li);
@@ -92,14 +135,14 @@ async function show(action) {
             el("checkpoint").textContent=el("round").textContent="";
             el("progress").value=0;
             el("changes").replaceChildren();
-            el("signals").replaceChildren();
+            clearSignals();
         } else if (action==="recover" || action==="apply") {
             if (current) controls(true);
         } else if (!again) {
             current=null;
             el("state").textContent="状态未确认，请重新查看";
             el("state").dataset.phase="unknown";
-            el("signals").replaceChildren();
+            clearSignals();
         }
     } finally {
         busy=false;

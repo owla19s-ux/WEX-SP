@@ -177,3 +177,9 @@ The HTTP result uses mechanism-http-result-v1. The engine retains at most
 Explicit recovery checks the saved memory and channels against prefix replay.
 Archive import verifies the completed report by running the plan again.
 These synthetic jobs establish no combined V2/Node mechanism semantics.
+
+The local synthetic graph page offers pulse, FIFO and clock presets.
+Choose a new task ID for each run. While paused the page shows the saved
+checkpoint channels. Reopen by ID after reconnecting. After completion
+the frame slider reads the returned observations locally without sending
+control requests. Probe plans do not accept V2 gain edits.
