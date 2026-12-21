@@ -1,0 +1,122 @@
+//! Loopback graph jobs. The request can disconnect after the blocking operation starts.
+#[path = "graph_store.rs"]
+mod disk;
+use super::{fault, valid_id, Api, Reply};
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    http::{header, HeaderMap, StatusCode as Code},
+    Json,
+};
+pub(super) use disk::GraphTasks;
+use disk::{Record, State as Phase};
+use serde_json::json;
+use std::io::ErrorKind;
+use wex_sp_parity::{graph, task_receipt::Outcome};
+
+fn unavailable() -> Reply {
+    fault(Code::INTERNAL_SERVER_ERROR, "graph_store_unavailable")
+}
+
+fn response(r: &Record, result: bool, mut code: Code) -> Reply {
+    let outcome = match &r.state {
+        Phase::Pending => Outcome::Pending,
+        Phase::Completed(report) => Outcome::Completed(report),
+        Phase::Failed(_) => Outcome::Interrupted,
+    };
+    let receipt = outcome.receipt(&r.id);
+    let mut value = json!({"id":receipt.task_id,"status":receipt.status.as_str()});
+    if let Phase::Failed(reason) = &r.state {
+        value["error"] = json!(reason)
+    }
+    if result {
+        if let Some(handoff) = outcome.result(&r.id) {
+            value["result"] = json!(handoff.value);
+            value["format"] = json!("fixed-pulse-http-result-v1");
+        } else {
+            code = Code::CONFLICT
+        }
+    }
+    (code, Json(value))
+}
+
+pub(super) async fn submit(
+    State(api): State<Api>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Reply {
+    if !valid_id(&id) {
+        return fault(Code::BAD_REQUEST, "invalid_task_id");
+    }
+    if headers
+        .get(header::CONTENT_TYPE)
+        .is_none_or(|h| h.as_bytes() != b"application/json")
+    {
+        return fault(Code::UNSUPPORTED_MEDIA_TYPE, "expected_graph_json");
+    }
+    let Ok(snapshot) = String::from_utf8(bytes.to_vec()) else {
+        return fault(Code::BAD_REQUEST, "invalid_graph_encoding");
+    };
+    tokio::task::spawn_blocking(move || {
+        let accepted = match api.graphs.lock() {
+            Ok(mut store) => store.accept(id, snapshot),
+            Err(_) => return unavailable(),
+        };
+        let mut job = match accepted {
+            Ok((r, false)) => return response(&r, false, Code::OK),
+            Ok((r, true)) => r,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                return fault(Code::CONFLICT, "graph_snapshot_conflict")
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                return fault(Code::SERVICE_UNAVAILABLE, "graph_task_capacity_reached")
+            }
+            Err(_) => return unavailable(),
+        };
+        let reply = response(&job, false, Code::ACCEPTED);
+        tokio::task::spawn_blocking(move || {
+            let api = api;
+            job.state = match std::panic::catch_unwind(|| graph::run(&job.snapshot)) {
+                Ok(Ok(report)) => Phase::Completed(report),
+                Ok(Err(_)) => Phase::Failed("invalid_graph_spec".into()),
+                Err(_) => Phase::Failed("graph_worker_failed".into()),
+            };
+            if let Ok(mut store) = api.graphs.lock() {
+                if let Err(e) = store.finish(job) {
+                    eprintln!("graph result commit failed: {e}")
+                }
+            };
+        });
+        reply
+    })
+    .await
+    .unwrap_or_else(|_| unavailable())
+}
+
+async fn lookup(api: Api, id: String, result: bool) -> Reply {
+    if !valid_id(&id) {
+        return fault(Code::BAD_REQUEST, "invalid_task_id");
+    }
+    tokio::task::spawn_blocking(move || {
+        let api = api;
+        let Ok(store) = api.graphs.lock() else {
+            return unavailable();
+        };
+        let record = store.read(&id);
+        drop(store);
+        match record {
+            Ok(Some(r)) => response(&r, result, Code::OK),
+            Ok(None) => fault(Code::NOT_FOUND, "unknown_graph_task"),
+            Err(_) => unavailable(),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| unavailable())
+}
+pub(super) async fn status(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    lookup(api, id, false).await
+}
+pub(super) async fn result(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    lookup(api, id, true).await
+}

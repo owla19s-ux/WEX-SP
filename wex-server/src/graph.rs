@@ -1,7 +1,7 @@
 //! Bounded fixed directed graph pulse kernel. No storage or transport.
 //! Layout, mutable mechanisms, replay, and full Node project import are out of scope.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -63,14 +63,14 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
     pub cell: String,
     /// Values after each completed round. Index 0 is round 1.
     pub signal: Vec<f64>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub rounds: usize,
     pub clipped_values: usize,

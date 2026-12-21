@@ -1,4 +1,7 @@
 //! Versioned loopback HTTP adapter for the synthetic task backend.
+#[path = "graph_http.rs"]
+mod graph_http;
+
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::Path;
@@ -22,6 +25,7 @@ use wex_sp_parity::vault::{disjoint_dirs, Vault};
 struct Api {
     host: String,
     store: Arc<Mutex<Store>>,
+    graphs: Arc<Mutex<graph_http::GraphTasks>>,
     vault: Option<Arc<Mutex<Vault>>>,
 }
 
@@ -37,7 +41,7 @@ pub fn serve(dir: &Path, port: u16, vault_dir: Option<&Path>) -> io::Result<()> 
         // No bind address supplied by the caller, even for port 0.
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await?;
         let host = listener.local_addr()?.to_string();
-        let api = Api { host: host.clone(), store: Arc::new(Mutex::new(store)), vault };
+        let api = Api { host: host.clone(), store: Arc::new(Mutex::new(store)), graphs: Arc::new(Mutex::new(graph_http::GraphTasks::open(dir)?)), vault };
         let mut app = Router::new()
             .route("/v1/tasks/{id}", get(status).put(submit))
             .route("/v1/tasks/{id}/run", post(execute))
@@ -50,7 +54,11 @@ pub fn serve(dir: &Path, port: u16, vault_dir: Option<&Path>) -> io::Result<()> 
         if api.vault.is_some() {
             app = app.route("/demo/v1/tasks/{id}/archive", post(archive));
         }
-        let app = app.layer(DefaultBodyLimit::max(128))
+        let graph_routes = Router::new()
+            .route("/demo/v1/graph-tasks/{id}", get(graph_http::status).put(graph_http::submit))
+            .route("/demo/v1/graph-tasks/{id}/result", get(graph_http::result))
+            .layer(DefaultBodyLimit::max(wex_sp_parity::graph::MAX_CONFIG_BYTES));
+        let app = app.layer(DefaultBodyLimit::max(128)).merge(graph_routes)
             .layer(middleware::from_fn_with_state(api.clone(), local_only))
             .with_state(api);
         println!("listening http://{host}");
