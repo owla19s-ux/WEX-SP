@@ -482,3 +482,39 @@ with pc_directory("stream") as work, ExitStack() as stack:
         cli(clean, "graph-import", data=blob)
         assert cli(clean, "graph-export", "trial.stream") == blob
     print("PASS seeded input, gain edit, process restart and archive replay")
+
+# Management can enqueue while the engine is offline. Loss of the submitting
+# service must not discard the queue or duplicate a retry.
+with pc_directory("batch") as work, ExitStack() as stack:
+    root = Path(work)
+    manager = serve()
+    def batch_call(name, body=None, expected=200):
+        req = Request(origin + "/demo/v1/graph-batches/" + name,
+                      data=None if body is None else json.dumps(body).encode(),
+                      method="GET" if body is None else "PUT",
+                      headers={"Origin":origin, "Sec-Fetch-Site":"same-origin",
+                               "X-WEX-Demo":"1", "Content-Type":"application/json"})
+        try:
+            with urlopen(req, timeout=4) as reply:
+                assert reply.status == expected
+                return json.load(reply)
+        except HTTPError as error:
+            assert error.code == expected, error.code
+            return json.load(error)
+    batch = dict(base=spec, cases=[{}, {"amount":-1}])
+    batch_call("trial", dict(batch, cases=[{"seed":0}]), 400)
+    batch_call("trial", expected=404)
+    assert batch_call("trial", batch, 202)["new"]
+    stop(manager)
+    manager = serve()
+    assert not batch_call("trial", batch)["new"]
+    batch_call("trial", dict(batch, cases=[{}]), 409)
+    batch_call("other", batch, 503)
+    stop(manager)
+    engine = launch("graph-engine")
+    until(record("trial-02").exists)
+    manager = serve()
+    until(lambda: batch_call("trial")["finished"])
+    for task_id, value in [("trial-01",1),("trial-02",-1)]:
+        assert request(task_id+"/result")["result"]["observations"][-1]["signal"][-1] == value
+    print("PASS offline manager batch admission, retry, conflicts and detached execution")

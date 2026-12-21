@@ -163,3 +163,55 @@ el("task").oninput=()=>controls(!busy && Boolean(current));
 let last;
 try { last=localStorage.getItem("lastGraph"); } catch { /* storage disabled */ }
 if (last) { el("task").value=last; show("open"); }
+
+let batchTimer;
+async function showBatch(submit) {
+    clearTimeout(batchTimer);
+    const id=el("batchId").value;
+    el("batchStart").disabled=el("batchOpen").disabled=true;
+    el("batchId").readOnly=true;
+    el("seeds").readOnly=true;
+    try {
+        if (!/^[a-z0-9_-]{1,61}$/.test(id)) throw new Error("批次编号无效");
+        let batch;
+        if (submit) {
+            const parts=el("seeds").value.split(/[,，]/).map(s=>s.trim());
+            if (parts.length>64 || parts.some(s=>!/^\d+$/.test(s) || Number(s)>4294967295)) {
+                throw new Error("请输入 1 到 64 个以逗号分隔的无符号 32 位整数");
+            }
+            const base={...spec,format:"input-graph-v1",input:{random:0}};
+            batch=await graphClient.submitBatch(id,base,parts.map(seed=>({seed:Number(seed)})));
+        } else {
+            batch=await graphClient.batchStatus(id);
+        }
+        const completed=batch.cases.filter(c=>c.status==="completed").length;
+        el("batchState").textContent=id+" · "+(batch.finished?"已结束":"处理中")+" · 成功 "+completed+" / "+batch.cases.length;
+        el("cases").replaceChildren(...batch.cases.map(c=>{
+            const li=document.createElement("li");
+            const button=document.createElement("button");
+            button.textContent=c.id+" · "+(names[c.status] || c.status);
+            button.disabled=c.status==="queued";
+            button.onclick=()=>{
+                if (busy) return;
+                el("task").value=c.id;
+                show("open");
+            };
+            li.append(button);
+            return li;
+        }));
+        if (!batch.finished) batchTimer=setTimeout(()=>showBatch(false),1000);
+    } catch (e) {
+        el("cases").replaceChildren();
+        el("batchState").textContent=id+" · "+e.message;
+    } finally {
+        el("batchStart").disabled=el("batchOpen").disabled=false;
+        el("batchId").readOnly=el("seeds").readOnly=false;
+    }
+}
+el("batchId").oninput=()=>{
+    clearTimeout(batchTimer);
+    el("cases").replaceChildren();
+    el("batchState").textContent="";
+};
+el("batchStart").onclick=()=>showBatch(true);
+el("batchOpen").onclick=()=>showBatch(false);

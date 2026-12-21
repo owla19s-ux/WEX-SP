@@ -78,9 +78,9 @@ export function mechanismSnapshot(input) {
     return {format, ...options, inputs:rows};
 }
 
-async function request(id, suffix="", method="GET", data) {
+async function request(id, suffix="", method="GET", data, collection="graph-tasks") {
     check(typeof id === "string" && /^[a-z0-9_-]{1,64}$/.test(id), "invalid_task_id");
-    const reply = await fetch("/demo/v1/graph-tasks/"+id+suffix, {
+    const reply = await fetch("/demo/v1/"+collection+"/"+id+suffix, {
         method, headers:{"X-Wex-Demo":"1","Content-Type":"application/json"},
         body:JSON.stringify(data), signal:AbortSignal.timeout(4000), mode:"same-origin", redirect:"error"
     });
@@ -91,6 +91,8 @@ async function request(id, suffix="", method="GET", data) {
 }
 
 export const graphClient = Object.freeze({
+    submitBatch: (id, base, cases) => request(id, "", "PUT", {base:pulseSnapshot(base), cases}, "graph-batches"),
+    batchStatus: id => request(id, "", "GET", undefined, "graph-batches"),
     submit: (id, input) => request(id, "", "PUT", pulseSnapshot(input)),
     submitMechanism: (id, input) => request(id, "", "PUT", mechanismSnapshot(input)),
     status: id => request(id),

@@ -72,14 +72,22 @@ pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()>
         return Err(io::Error::other("expected a Linux batch ID of 1 to 61 characters"));
     }
     let tasks = GraphTasks::open(Path::new(dir))?;
-    let request = if status { None } else {
-        let mut raw = String::new();
+    let mut raw = String::new();
+    if !status {
         io::stdin().take(graph::MAX_CONFIG_BYTES as u64 + 1).read_to_string(&mut raw)?;
-        let snapshots = graph::batch_snapshots(&raw).map_err(io::Error::other)?;
+    }
+    println!("{}", batch_request(&tasks, id, (!status).then_some(raw.as_str()))?);
+    Ok(())
+}
+
+pub(crate) fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Result<serde_json::Value> {
+    let request = if let Some(raw) = body {
+        let snapshots = graph::batch_snapshots(raw)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let mut batch = Batch { id: id.into(), snapshots, checksum: 0 };
         batch.checksum = batch.digest()?;
         Some(batch)
-    };
+    } else { None };
     let _guard = tasks.guard()?;
     let active = Batch::load(&tasks.batch_path())?;
     let done = Batch::load(&tasks.finished_batch(id))?;
@@ -90,18 +98,18 @@ pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()>
     let batch = match (existing, request) {
         (Some(old), input) => {
             if old.id != id || input.as_ref().is_some_and(|b| b != &old) {
-                return Err(io::Error::other("batch identity conflict"));
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "batch identity conflict"));
             }
             old
         }
-        (None, None) => return Err(io::Error::other("unknown batch")),
+        (None, None) => return Err(io::Error::new(io::ErrorKind::NotFound, "unknown batch")),
         (None, Some(batch)) => {
             if busy || tasks.slot().try_exists()? {
-                return Err(io::Error::other("graph runtime busy"));
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "graph runtime busy"));
             }
             for (case, _) in batch.entries() {
                 if tasks.path(&case).try_exists()? {
-                    return Err(io::Error::other("batch task ID already exists"));
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, "batch task ID already exists"));
                 }
             }
             let tmp = tasks.root.join(".graph-batch.tmp");
@@ -134,6 +142,5 @@ pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()>
         cases.push(serde_json::json!({"id":case,"status":state}));
     }
     drop(_guard);
-    println!("{}", serde_json::json!({"id":id,"new":fresh,"finished":finished,"cases":cases}));
-    Ok(())
+    Ok(serde_json::json!({"id":id,"new":fresh,"finished":finished,"cases":cases}))
 }

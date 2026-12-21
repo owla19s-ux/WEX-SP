@@ -235,3 +235,44 @@ pub(super) async fn recover(State(api): State<Api>, Path(id): Path<String>, Json
         }
     }).await.unwrap_or_else(|_| unavailable())
 }
+
+async fn batch(api: Api, id: String, body: Option<String>) -> Reply {
+    if !valid_id(&id) || id.len() > 61 {
+        return fault(Code::BAD_REQUEST, "invalid_batch_id");
+    }
+    tokio::task::spawn_blocking(move || {
+        let Ok(store) = api.graphs.lock() else { return unavailable() };
+        if !store.external {
+            return fault(Code::CONFLICT, "independent_engine_required");
+        }
+        match disk::batch_request(&store, &id, body.as_deref()) {
+            Ok(value) => {
+                let code = if value["new"] == true { Code::ACCEPTED } else { Code::OK };
+                (code, Json(value))
+            }
+            Err(e) => match e.kind() {
+                ErrorKind::InvalidInput => fault(Code::BAD_REQUEST, "invalid_batch"),
+                ErrorKind::NotFound => fault(Code::NOT_FOUND, "unknown_batch"),
+                ErrorKind::AlreadyExists => fault(Code::CONFLICT, "batch_conflict"),
+                ErrorKind::WouldBlock => fault(Code::SERVICE_UNAVAILABLE, "graph_runtime_busy"),
+                _ => unavailable(),
+            },
+        }
+    }).await.unwrap_or_else(|_| unavailable())
+}
+
+pub(super) async fn batch_status(State(api): State<Api>, Path(id): Path<String>) -> Reply {
+    batch(api, id, None).await
+}
+
+pub(super) async fn batch_submit(
+    State(api): State<Api>, Path(id): Path<String>, headers: HeaderMap, bytes: Bytes,
+) -> Reply {
+    if headers.get(header::CONTENT_TYPE).is_none_or(|h| h.as_bytes() != b"application/json") {
+        return fault(Code::UNSUPPORTED_MEDIA_TYPE, "expected_graph_json");
+    }
+    let Ok(raw) = String::from_utf8(bytes.to_vec()) else {
+        return fault(Code::BAD_REQUEST, "invalid_batch");
+    };
+    batch(api, id, Some(raw)).await
+}

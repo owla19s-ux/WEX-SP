@@ -420,6 +420,25 @@ try {
         assert.deepEqual(await query(id+"/result"),before);
         console.log("PASS browser checkpoint reconnect, step and read-only replay",kind);
     }
+    const batchUrl=manager+"/demo/v1/graph-batches/scan";
+    const getBatch=async()=> (await fetch(batchUrl,{headers})).json();
+    assert.equal((await fetch(batchUrl)).status,403);
+    assert.equal((await fetch(batchUrl,{headers})).status,404);
+    await evalPage('document.getElementById("seeds").value="11,42,11"');
+    await click("batchStart");
+    await retry(async()=> (await getBatch()).cases?.length===3,"manager sees browser batch");
+    await cdp("Page.reload");
+    await retry(()=>evalPage('document.readyState==="complete" && !!document.getElementById("batchOpen")'),"reload batch");
+    await click("batchOpen");
+    await retry(()=>evalPage('document.querySelectorAll("#cases button").length===3 && document.getElementById("batchState").textContent.includes("成功 3 / 3")'),"batch complete");
+    const completedBatch=await getBatch();
+    assert.equal(completedBatch.finished,true);
+    const results=await Promise.all(completedBatch.cases.map(c=>query(c.id+"/result")));
+    assert.deepEqual(results[0].result,results[2].result);
+    assert.notDeepEqual(results[0].result,results[1].result);
+    await evalPage('document.querySelector("#cases button").click()');
+    await retry(()=>evalPage('document.getElementById("state").textContent.includes("scan-01") && !document.getElementById("replay").hidden'),"batch case replay");
+    console.log("PASS batch browser submit, manager lookup, reload, seed parity and case replay");
 } finally {
     ws?.close();
     for (const child of children.reverse()) {

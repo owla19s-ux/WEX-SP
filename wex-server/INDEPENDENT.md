@@ -253,3 +253,12 @@ drain the rest. Use graph-recover with a new ID once the batch finishes.
 Each completed case uses the ordinary graph result and archive commands.
 Keep all runtime records and manifests together. External file deletion
 is unsupported. The checksum detects accidental manifest damage only.
+
+The same manifest is accepted by PUT /demo/v1/graph-batches/{id} on
+serve-engine and graph-web. GET at that path returns per-case status.
+The existing loopback, same-origin and demo-header checks apply. New
+admission returns 202, identical retries 200, conflicts 409 and busy 503.
+The in-process serve mode does not run batches. On the direct graph page,
+enter a batch ID and comma-separated seeds to submit the synthetic five-board
+random graph. Query by ID after reconnecting and select a completed case
+to inspect its ordinary graph result. Repeated seeds are separate cases.

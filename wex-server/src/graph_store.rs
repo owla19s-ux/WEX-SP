@@ -351,7 +351,7 @@ pub(crate) fn export(vault: &str, key: &str) -> io::Result<()> {
 
 #[path = "graph_batch.rs"]
 mod batch;
-pub(crate) use batch::batch_command;
+pub(crate) use batch::{batch_command, batch_request};
 
 #[path = "graph_engine.rs"]
 mod engine;

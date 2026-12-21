@@ -238,6 +238,7 @@ async fn archive(
 
 fn graph_routes()->Router<Api>{
     Router::new()
+            .route("/demo/v1/graph-batches/{id}", get(graph_http::batch_status).put(graph_http::batch_submit))
             .route("/demo/v1/graph-tasks/{id}", get(graph_http::status).put(graph_http::submit))
             .route("/demo/v1/graph-tasks/{id}/result", get(graph_http::result))
             .route("/demo/v1/graph-tasks/{id}/control", post(graph_http::control))

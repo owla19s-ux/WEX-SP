@@ -33,5 +33,12 @@
 <label id="replay" hidden>回放轮次 <input id="frame" type="range" min="1" step="1">
 <output id="frameNumber"></output></label>
 <ol id="signals"></ol>
+<fieldset><legend>批量实验 · 五板随机输入</legend>
+<label>批次编号 <input id="batchId" maxlength="61" value="scan"></label>
+<label>种子列表（最多 64 项）<input id="seeds" value="11, 42, 123"></label>
+<button id="batchStart">提交批次</button>
+<button id="batchOpen">查询批次</button>
+<p role="status" id="batchState"></p>
+<ol id="cases"></ol></fieldset>
 <p>关闭页面后实验继续运行。重新打开本页可按任务编号查看进度。</p>
 </main><script type="module" src="/demo/graph.js"></script></html>
