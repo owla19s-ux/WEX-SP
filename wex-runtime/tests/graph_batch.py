@@ -651,3 +651,42 @@ with tempfile.TemporaryDirectory(prefix="budget ") as folder:
         assert snap["amount"] == 1+i//4
         assert snap["edges"] == [edge for n,edge in enumerate(edges["base"]["edges"]) if i & (1<<n)]
     print("PASS read-only estimates, measured projections and 4 vs 2 batches",full,flush=True)
+
+layout = json.loads((examples/"layout.json").read_bytes())
+pool = json.loads((examples/"pool.json").read_bytes())
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    for change in [dict(columns=0),dict(columns=3),dict(min_nodes=1),dict(max_nodes=5),
+                   dict(min_nodes=4,max_nodes=3),dict(unknown=True)]:
+        call("research-create","invalid",body=dict(layout,layout=dict(layout["layout"],**change)),fail=True)
+    call("research-create","invalid",body=dict(layout,budget=3),fail=True)
+    call("research-create","invalid",body=dict(grid,layout=layout["layout"]),fail=True)
+    for name,plan_id,spec in [("left","layout",layout),("right","packed",packed)]:
+        (root/name).mkdir()
+        subprocess.run([binary,root/name,"research-create",plan_id],input=json.dumps(spec).encode(),
+                       check=True,timeout=5,capture_output=True)
+    for change in [dict(budget=7),dict(jobs=pool["jobs"]*2,budget=16),
+                   dict(jobs=[dict(directory="../left",plan="layout")]),
+                   dict(jobs=[pool["jobs"][0],dict(directory="right",plan="missing")])]:
+        call("research-pool","2",body=dict(pool,**change),fail=True)
+    for workers in ["0","9"]:
+        call("research-pool",workers,body=pool,fail=True)
+    assert not list(root.glob("*/graph-v1-*"))
+    result = call("research-pool","2",body=pool)
+    assert [s["id"] for s in result["plans"]] == ["layout","packed"]
+    assert result["completed"] == 8 and result["workers"] == 2
+    assert call("research-pool","2",body=pool) == result
+    root = root/"left"
+    assert call("research-verify","layout","check")["verified"] == 4
+    rows = subprocess.check_output([binary,root,"research-export","layout"],timeout=5)
+    rows = list(map(json.loads,rows.splitlines()))
+    assert [r["snapshot"]["nodes"] for r in rows] == [list(s) for s in ["ad","abd","acd","abcd"]]
+    assert [len(r["snapshot"]["edges"]) for r in rows] == [0,4,4,8]
+    assert all({e["from"],e["to"]} != {"b","c"} for r in rows for e in r["snapshot"]["edges"])
+    original = root/"graph-v1-layout-0-02.json"
+    bad_record = json.loads(original.read_bytes())
+    bad_record["snapshot"] = "{}"
+    original.write_text(json.dumps(bad_record))
+    call("research-verify","layout","check",fail=True)
+    call("research-export","layout",fail=True)
+    print("PASS bounded two-directory pool, deterministic layout order and archived identity checks")

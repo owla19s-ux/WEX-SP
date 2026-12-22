@@ -1,0 +1,11 @@
+{
+  "generator": "layout-v1",
+  "order": "size-then-position",
+  "layout": {"columns": 2, "min_nodes": 2, "max_nodes": 4},
+  "base": {
+    "format": "fixed-pulse-v1", "nodes": ["a","b","c","d"],
+    "source": "a", "observers": ["d"], "route": "copy",
+    "rounds": 3, "amount": 1, "edges": []
+  },
+  "amounts": [1], "budget": 4, "batch_size": 3
+}

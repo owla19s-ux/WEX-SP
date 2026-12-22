@@ -255,3 +255,30 @@ run="$(mktemp -d "$HOME/wex-budget.XXXXXXXX")"
 [edges-packed.json](edges-packed.json) 使用 edges-v2。它与 edges-v1 的全局序号、掩码顺序和快照语义一致，支持 batch_size 取 1 至 64。每批只传一个候选图和各项的掩码、幅度。批次输入仍限 256 KiB，展开快照合计最多 1 MiB，后续批次会单独验证。原 graph-batch 命令仍拒绝 mask 字段。
 
 四项样例的 batch_size 为 3，分成 3+1 两批，保留四份独立结果。已有 edges-v1 计划保持单项成批。更换生成器或批次大小时使用新的计划 ID，比对时按全局序号对齐。
+
+## 受限布局枚举
+
+layout.json 演示 layout-v1。base.nodes 依次列出矩形内所有位置的唯一名称，按从上到下、每行从左到右排列。columns 为正整数，格子总数必须是其整数倍且最多 32。输入点和观察点始终保留，min_nodes、max_nodes 包括这些固定点。仅支持 fixed-pulse-v1，模板 edges 必须为空。
+
+按 amounts 的顺序，对每个幅度从少到多枚举格子数，同一数量下按可选位置索引的字典序排列。已选位置上下左右相邻时自动生成双向单位权重边，允许断开。2×2 样例按 ad、abd、acd、abcd 排列。仅生成当前批次，包含协议包装的输入总量仍限 256 KiB，展开总量限 1 MiB。位置数较大时请减小 batch_size 并先估算预算。
+
+## 独立目录多核调度
+
+在 Linux 离线包根目录运行。两个目录各四项合成任务。每个目录单独保存清单、引擎锁、结果和恢复记录。
+
+```sh
+bin="$PWD/wex-runtime"
+pool="$(mktemp -d "$HOME/wex-pool.XXXXXXXX")"
+mkdir "$pool/left" "$pool/right"
+"$bin" "$pool/left" research-create layout < docs/research/layout.json
+"$bin" "$pool/right" research-create packed < docs/research/edges-packed.json
+"$bin" "$pool" research-pool 2 128 < docs/research/pool.json
+```
+
+research-pool 第一个参数是并发上限 1 至 8，第二个可选参数是磁盘余量 MiB。启用余量检查时还为其他每个并发任务各留一批最大额度。pool.json 中 jobs 的 directory 必须是直属、非符号链接、互不重复的目录名，和 plan 均使用计划 ID 字符集。budget 限制合计任务数。输入文档最多 256 KiB。
+
+按输入顺序分组，每组先取得所有引擎锁再并行运行。组内计划各自串行，输出按输入顺序。若某计划出错，同组其他任务可继续完成，后续组不会启动。用各目录的 research-status 定位，确认原因后沿用原清单和目录再运行。重复运行复用已发布结果。不要把同一个实验拆成多个副本来推断加速比。线程数不保证实际可用核心数，内存和磁盘写入开销会随并发上升。
+
+## 归档读取
+
+导出、筛选、比对和复验按批验证归档清单，再核对读取的任务 ID、快照、引擎版本和终态。逐项读取时不会再次扫描同一批次的全部报告。稀疏候选回放只验证选中记录，全量检查请用 research-verify。恢复仍核对已保存前缀，不跳过历史完整性检查。

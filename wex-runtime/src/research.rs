@@ -15,6 +15,8 @@ struct Plan {
     seeds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     parameter_sets: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    layout: Option<layout::Layout>,
     budget: u64,
     batch_size: u64,
 }
@@ -37,8 +39,11 @@ impl Plan {
     }
 
     fn count(&self) -> io::Result<u64> {
+        if self.layout.is_some() != (self.generator == "layout-v1") { return Err(bad()); }
         let width = match (self.generator.as_str(), self.order.as_str(),
                            self.seed, self.seeds, &self.parameter_sets) {
+            ("layout-v1", "size-then-position", None, None, None) =>
+                self.layout.as_ref().ok_or_else(bad)?.width(&self.base)?,
             ("random-v1", "seed-fastest", Some(seed), Some(n), None)
                 if n > 0 && n - 1 <= u64::from(u32::MAX - seed) => n,
             ("edges-v1", "mask-fastest", None, None, None) if self.batch_size == 1 =>
@@ -57,6 +62,9 @@ impl Plan {
     }
 
     fn snapshots(&self, start: u64, len: u64) -> io::Result<Vec<String>> {
+        if let Some(layout) = &self.layout {
+            return layout.snapshots(self, start, len);
+        }
         if self.generator == "edges-v1" {
             if len != 1 { return Err(bad()); }
             let masks = self.edge_masks()?;
@@ -103,6 +111,10 @@ impl Plan {
     // Validate each distinct parameter group through the engine, without
     // constructing the Cartesian product or running any rounds.
     fn check_domains(&self) -> io::Result<()> {
+        if self.layout.is_some() {
+            let raw = serde_json::to_string(&json!({"base":self.base,"cases":[{}]}))?;
+            graph::batch_snapshots(&raw).map_err(io::Error::other)?;
+        }
         // The first mask has no edges. Validate the complete candidate set too.
         if matches!(self.generator.as_str(), "edges-v1" | "edges-v2") {
             self.snapshots(self.edge_masks()? - 1, 1)?;
@@ -282,6 +294,26 @@ fn process(tasks: &GraphTasks, op: &str, id: &str, plan: &Plan, options: &Option
         let len = plan.batch_size.min(total - start);
         let snapshots = plan.snapshots(start, len)?;
         let batch_id = format!("{id}-{start}");
+        if export {
+            tasks.check_archive(&batch_id, &snapshots)?;
+            for (offset, snapshot) in snapshots.iter().enumerate() {
+                let case = format!("{batch_id}-{:02}", offset + 1);
+                let record = tasks.archived_record(&case, snapshot)?;
+                let state = match &record.state {
+                    State::Completed(_) => "completed",
+                    State::Failed(reason) if reason == "graph_interrupted" => "interrupted",
+                    State::Failed(_) => "failed",
+                    _ => return Err(bad()),
+                };
+                if filter.is_some_and(|f| f != state) { continue; }
+                let row = export_record(&record, start + offset as u64, &json!(state))?;
+                if selection.as_ref().map_or(Ok(true), |s| s.matches(&row))? {
+                    writeln!(io::stdout().lock(), "{row}")?;
+                }
+            }
+            start += len;
+            continue;
+        }
         let submit = local.is_some() || run || op == "research-step";
         // Only new work needs a space check. Never block reconciliation of an
         // already admitted batch, even if the free space has fallen since.
@@ -291,9 +323,6 @@ fn process(tasks: &GraphTasks, op: &str, id: &str, plan: &Plan, options: &Option
                 space::check(&tasks.root, bytes, len)?;
                 status = batch::reconcile(&tasks, &batch_id, Some(&snapshots), true)?;
             }
-        }
-        if export && status["finished"] != true {
-            return Err(io::Error::other("export requires all batches to finish"));
         }
         if status.is_null() { break; }
         let fresh = status["new"] == true;
@@ -321,13 +350,7 @@ fn process(tasks: &GraphTasks, op: &str, id: &str, plan: &Plan, options: &Option
             }
             continue;
         }
-        for (offset, case) in status["cases"].as_array().ok_or_else(bad)?.iter().enumerate() {
-            if export && (filter.is_none() || filter == case["status"].as_str()) {
-                let row = export_case(&tasks, start + offset as u64, case)?;
-                if selection.as_ref().map_or(Ok(true), |s| s.matches(&row))? {
-                    writeln!(io::stdout().lock(), "{row}")?;
-                }
-            }
+        for case in status["cases"].as_array().ok_or_else(bad)? {
             match case["status"].as_str() {
                 Some("completed") => completed += 1,
                 Some("failed") => failed += 1,
@@ -357,12 +380,6 @@ fn process(tasks: &GraphTasks, op: &str, id: &str, plan: &Plan, options: &Option
     }
     Ok((Summary { id: id.into(), total, submitted, completed, failed, interrupted,
                   finished: start == total }, drained_now))
-}
-
-fn export_case(tasks: &GraphTasks, index: u64, case: &Value) -> io::Result<Value> {
-    let id = case["id"].as_str().ok_or_else(bad)?;
-    let record = tasks.read(id)?.ok_or_else(bad)?;
-    export_record(&record, index, &case["status"])
 }
 
 fn export_record(record: &Record, index: u64, status: &Value) -> io::Result<Value> {
@@ -562,7 +579,7 @@ struct Results<'a> {
     id: &'a str,
     plan: Plan,
     total: u64,
-    batch: Value,
+    batch: Option<(u64, Vec<String>)>,
 }
 
 impl<'a> Results<'a> {
@@ -571,7 +588,7 @@ impl<'a> Results<'a> {
         let tasks = GraphTasks::open(Path::new(dir))?;
         let plan = open_plan(&tasks, id, false)?;
         let total = plan.count()?;
-        Ok(Self { tasks, id, plan, total, batch: Value::Null })
+        Ok(Self { tasks, id, plan, total, batch: None })
     }
 
     fn completed(&mut self, index: u64) -> io::Result<Record> {
@@ -581,18 +598,16 @@ impl<'a> Results<'a> {
         let offset = index % self.plan.batch_size;
         let start = index - offset;
         let batch_id = format!("{}-{start}", self.id);
-        if self.batch["id"].as_str() != Some(batch_id.as_str()) {
+        if self.batch.as_ref().map(|b| b.0) != Some(start) {
             let len = self.plan.batch_size.min(self.total - start);
             let snapshots = self.plan.snapshots(start, len)?;
-            self.batch = batch::reconcile(&self.tasks, &batch_id, Some(&snapshots), false)?;
-            if self.batch["finished"] != true {
-                return Err(io::Error::other(format!("unfinished batch {batch_id}")));
-            }
+            self.tasks.check_archive(&batch_id, &snapshots)?;
+            self.batch = Some((start, snapshots));
         }
-        let case = &self.batch["cases"][offset as usize];
-        let id = case["id"].as_str().ok_or_else(bad)?;
-        let record = self.tasks.read(id)?.ok_or_else(bad)?;
-        if case["status"] != "completed" || !matches!(&record.state, State::Completed(_)) {
+        let expected = &self.batch.as_ref().ok_or_else(bad)?.1[offset as usize];
+        let id = format!("{batch_id}-{:02}", offset + 1);
+        let record = self.tasks.archived_record(&id, expected)?;
+        if !matches!(&record.state, State::Completed(_)) {
             return Err(io::Error::other(format!("expected completed task {id}")));
         }
         Ok(record)
@@ -692,3 +707,9 @@ pub(crate) mod queue;
 
 #[path = "estimate.rs"]
 mod estimate;
+
+#[path = "layout.rs"]
+mod layout;
+
+#[path = "pool.rs"]
+pub(crate) mod pool;

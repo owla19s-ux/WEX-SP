@@ -62,6 +62,27 @@ impl GraphTasks {
             .map(|(n, snapshot)| (format!("{id}-{:02}", n + 1), snapshot)).collect())
     }
 
+    // Archived files are immutable. Check the manifest once per batch and
+    // validate each record against the expected snapshot as it is consumed.
+    pub(super) fn check_archive(&self, id: &str, expected: &[String]) -> io::Result<()> {
+        let batch = Batch::load(&self.finished_batch(id))?
+            .ok_or_else(|| io::Error::other(format!("unfinished batch {id}")))?;
+        if batch.id != id || batch.snapshots != expected {
+            return Err(io::Error::other("archived batch identity conflict"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn archived_record(&self, id: &str, snapshot: &str) -> io::Result<Record> {
+        let record = self.load_raw(self.path(id))?
+            .ok_or_else(|| io::Error::other(format!("missing result {id}")))?;
+        if record.id != id || record.snapshot != snapshot ||
+            !matches!(&record.state, State::Completed(_) | State::Failed(_)) {
+            return Err(io::Error::other(format!("invalid archived result {id}")));
+        }
+        Ok(record)
+    }
+
     pub(super) fn published_case(&self, id: &str, snapshot: &str) -> io::Result<bool> {
         let Some(record) = self.load_raw(self.path(id))? else { return Ok(false) };
         if record.id != id || record.snapshot != snapshot ||

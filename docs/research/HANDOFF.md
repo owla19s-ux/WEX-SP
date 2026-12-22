@@ -7,7 +7,7 @@
 1. 先守住执行顺序和数据完整性。research-queue-create、research-queue-status、research-queue-run 支持多个已有计划共用总预算，按序串行执行，失败或中断时停止后续提交。research-local 和 research-local-step 仍支持单计划，research-window 定位单批。
 2. 结构生成已支持固定节点下的候选连线子集，见 edges.json。保留 random-v1 和 grid-v1。edges-v2 可将多个结构放入一个批次，见 edges-packed.json。research-estimate 和 research-queue-estimate 只读预算，可用 --from-progress 读取同清单前台运行样本。后续关注减少重复读取历史结果和实机资源验证。
 3. research-select、graph-compare、research-compare、research-replay 支持筛选与比对。research-verify 和 research-verify-selected 支持断点、前缀完整性核对、--checkpoint-every 和 --progress。research-space 统计磁盘。Linux 自检使用 bash docs/research/check-offline.sh。
-4. 之后再扩展节点数量和受限布局枚举。根据实机资源和吞吐确定多核方案，再接本地管理界面。Windows 原生支持与万级性能仍未验证。
+4. layout-v1 已支持受限矩形布局，research-pool 可并行运行独立目录中的清单。先验证前三项，最后做本地管理界面，界面后续与用户一起调整。Windows 原生支持与万级性能仍未验证。
 
 ## 原始队列设计与验收基线
 
