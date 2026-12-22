@@ -41,7 +41,7 @@ impl Batch {
 impl GraphTasks {
     fn batch_path(&self) -> PathBuf { self.root.join(".graph-batch.json") }
 
-    fn finished_batch(&self, id: &str) -> PathBuf {
+    pub(super) fn finished_batch(&self, id: &str) -> PathBuf {
         self.root.join(format!("graph-batch-{id}.json"))
     }
 

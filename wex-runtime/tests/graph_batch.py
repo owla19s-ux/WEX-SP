@@ -151,6 +151,13 @@ def sweep(restart):
         manifest.write_bytes(saved)
         assert call("research-status","demo")["submitted"] == 0
         assert not (root / ".graph-batch.json").exists()
+        space = call("research-space")
+        assert space["available_bytes"] > 0
+        assert space["logical_bytes"] == manifest.stat().st_size
+        assert space["allocated_bytes"] == manifest.stat().st_blocks * 512
+        for floor in ["-1", "0", "18446744073709551615", "1099511627776"]:
+            call("research-run","demo",floor,fail=True)
+        assert call("research-status","demo")["submitted"] == 0
         if restart:
             tmp = root / ".graph-batch.tmp"
             tmp.mkdir()
@@ -164,13 +171,16 @@ def sweep(restart):
                 worker.kill()
                 worker.wait()
             assert call("research-status","demo")["completed"] == 64
+            call("research-step","demo","1099511627776",fail=True)
+            assert call("research-status","demo")["submitted"] == 64
+            assert not (root/".graph-batch.json").exists()
             subprocess.run([binary,root,"research-step","demo"],stdout=subprocess.DEVNULL,
                            check=True,timeout=5)
             assert call("research-step","demo")["submitted"] == 65
         start = time.monotonic()
         worker = subprocess.Popen([binary,root,"graph-engine"])
         try:
-            summary = call("research-run","demo")
+            summary = call("research-run","demo","1")
         finally:
             worker.kill()
             worker.wait()
@@ -181,6 +191,10 @@ def sweep(restart):
             print(f"sweep65 seconds={elapsed:.4f} bytes={size} max_child_kib={resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}",flush=True)
         assert summary == call("research-run","demo") == call("research-status","demo")
         assert summary["finished"] and summary["completed"] == 65
+        assert call("research-run","demo","1099511627776") == summary
+        usage = call("research-space")
+        assert usage["logical_bytes"] == sum(p.stat().st_size for p in root.iterdir() if p.is_file())
+        print("PASS disk floor before admission, resume and directory usage",usage,flush=True)
         assert len(list(root.glob("graph-v1-*.json"))) == 65
         results = []
         for i in range(65):
@@ -350,5 +364,12 @@ with tempfile.TemporaryDirectory() as folder:
 import os
 script = Path(__file__).resolve().parents[2] / "docs/research/check-offline.sh"
 with tempfile.TemporaryDirectory(prefix="offline check ") as tmp:
-    subprocess.run(["bash",script],check=True,timeout=40,
-                   env=dict(os.environ, WEX_RUNTIME=str(Path(binary).resolve()), TMPDIR=tmp))
+    bundle = Path(tmp) / "local bundle"
+    package = ["bash",script.with_name("package-offline.sh"),bundle]
+    env = dict(os.environ, WEX_RUNTIME=str(Path(binary).resolve()), TMPDIR=tmp)
+    subprocess.run(package,check=True,timeout=10,env=env)
+    assert subprocess.run(package,capture_output=True,timeout=10,env=env).returncode != 0
+    moved = bundle.rename(Path(tmp) / "copied bundle")
+    env.pop("WEX_RUNTIME")
+    subprocess.run(["bash",moved/"check.sh"],check=True,timeout=40,env=env)
+    print("PASS relocated offline bundle and overwrite protection")

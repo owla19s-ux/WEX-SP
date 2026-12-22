@@ -3,10 +3,33 @@ use super::*;
 
 const INITIAL: u64 = 0xcbf29ce484222325;
 
+// Preserve the exact v1 byte stream without allocating another serialized report.
+struct Digest(u64);
+
+impl Write for Digest {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
 fn digest(seed: u64, value: &impl Serialize) -> io::Result<u64> {
-    Ok(serde_json::to_vec(value)?.into_iter().fold(seed, |h, b| {
+    let mut writer = Digest(seed);
+    serde_json::to_writer(&mut writer, value)?;
+    Ok(writer.0)
+}
+
+#[test]
+fn streaming_digest_matches_v1() {
+    let row = json!({"id":"sample", "signals":[0.25, -1.5, 0.0], "label":"样例"});
+    let old = serde_json::to_vec(&row).unwrap().into_iter().fold(17u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-    }))
+    });
+    assert_eq!(digest(17, &row).unwrap(), old);
 }
 
 #[derive(Serialize, Deserialize)]

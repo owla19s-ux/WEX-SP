@@ -8,8 +8,12 @@ pub mod vault;
 /// Shared CLI dispatch for the standalone runtime and the service compatibility entry point.
 pub fn command(args: &[String]) -> io::Result<()> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput,
-        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-step ID | research-run ID | research-status ID | research-export ID [STATUS] | research-select ID | research-replay ID | research-verify ID SESSION [LIMIT] | research-verify-selected ID SESSION [LIMIT] | research-verify-status ID SESSION | research-compare ID OTHER_DIR OTHER_ID TOLERANCE | graph-compare LEFT RIGHT TOLERANCE | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
+        "usage: wex-runtime DIR graph-engine [ROUND_MS] | graph-submit ID | graph-result ID | graph-batch ID | graph-batch-status ID | research-create ID | research-space | research-step ID [FREE_MIB] | research-run ID [FREE_MIB] | research-status ID | research-export ID [STATUS] | research-select ID | research-replay ID | research-verify ID SESSION [LIMIT] | research-verify-selected ID SESSION [LIMIT] | research-verify-status ID SESSION | research-compare ID OTHER_DIR OTHER_ID TOLERANCE | graph-compare LEFT RIGHT TOLERANCE | graph-recover SOURCE TARGET | graph-archive RUNTIME PROJECT ID | graph-export KEY | graph-import");
     match args {
+        [dir, op] if op == "research-space" =>
+            return graph_store::research::space::report(dir),
+        [dir, op, id, floor] if matches!(op.as_str(), "research-step" | "research-run") =>
+            return graph_store::research::command(dir, op, id, None, Some(floor)),
         [dir, op, id, session, limit @ ..] if
             (matches!(op.as_str(), "research-verify" | "research-verify-selected") && limit.len() <= 1)
             || (op == "research-verify-status" && limit.is_empty()) =>
@@ -21,9 +25,9 @@ pub fn command(args: &[String]) -> io::Result<()> {
         [dir, op, left, right, tolerance] if op == "graph-compare" =>
             return graph_store::research::compare(dir, left, right, tolerance),
         [dir, op, id, filter @ ..] if op == "research-export" && filter.len() <= 1 =>
-            return graph_store::research::command(dir, op, id, filter.first().map(String::as_str)),
+            return graph_store::research::command(dir, op, id, filter.first().map(String::as_str), None),
         [dir, op, id] if matches!(op.as_str(), "research-create" | "research-run" | "research-step" | "research-status" | "research-select") =>
-            return graph_store::research::command(dir, op, id, None),
+            return graph_store::research::command(dir, op, id, None, None),
         [dir, op, id] if op == "graph-batch" || op == "graph-batch-status" =>
             return graph_store::batch_command(dir, id, op == "graph-batch-status"),
         [dir, op, source, target] if op == "graph-recover" =>

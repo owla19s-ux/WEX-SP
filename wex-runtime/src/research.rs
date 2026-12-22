@@ -138,8 +138,9 @@ fn open_plan(tasks: &GraphTasks, id: &str, create: bool) -> io::Result<Plan> {
     }
 }
 
-pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io::Result<()> {
+pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor: Option<&str>) -> io::Result<()> {
     check_id(id)?;
+    let floor = floor.map(space::parse_mib).transpose()?;
     let export = matches!(op, "research-export" | "research-select");
     if !matches!(filter, None | Some("completed" | "failed" | "interrupted")) {
         return Err(io::Error::other("expected completed, failed or interrupted"));
@@ -158,7 +159,16 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io
         let len = plan.batch_size.min(total - start);
         let body = plan.body(start, len)?;
         let batch_id = format!("{id}-{start}");
-        let status = batch::reconcile(&tasks, &batch_id, Some(&body), run || op == "research-step")?;
+        let submit = run || op == "research-step";
+        // Only new work needs a space check. Never block reconciliation of an
+        // already admitted batch, even if the free space has fallen since.
+        let mut status = batch::reconcile(&tasks, &batch_id, Some(&body), submit && floor.is_none())?;
+        if let Some(bytes) = floor {
+            if submit && status.is_null() {
+                space::check(&tasks.root, bytes, len)?;
+                status = batch::reconcile(&tasks, &batch_id, Some(&body), true)?;
+            }
+        }
         if export && status["finished"] != true {
             return Err(io::Error::other("export requires all batches to finish"));
         }
@@ -166,7 +176,14 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>) -> io
         submitted = start + len;
         let done = status["finished"] == true;
         if run && !done {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            // A rename publishes completion. Check cheaply between full
+            // reconciliations, but never treat existence alone as success.
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if tasks.finished_batch(&batch_id).try_exists()? || !tasks.batch_active()? {
+                    break;
+                }
+            }
             continue;
         }
         for (offset, case) in status["cases"].as_array().ok_or_else(bad)?.iter().enumerate() {
@@ -515,3 +532,7 @@ fn verify_record(record: &mut Record, index: u64) -> io::Result<Value> {
 
 #[path = "verify.rs"]
 pub(crate) mod verify;
+
+
+#[path = "space.rs"]
+pub(crate) mod space;

@@ -18,7 +18,7 @@ stop_worker() {
     wait "$worker" 2>/dev/null || true
 }
 trap stop_worker EXIT
-timeout 30s "$WEX_RUNTIME" "$run" research-run grid
+timeout 30s "$WEX_RUNTIME" "$run" research-run grid 1
 stop_worker
 trap - EXIT
 runtime research-select grid < docs/research/select.json > "$run/candidates.jsonl"
@@ -28,4 +28,5 @@ runtime research-verify grid full 1
 runtime research-verify-status grid full
 runtime research-verify grid full
 runtime research-verify-selected grid subset < docs/research/select.json
+runtime research-space
 printf 'PASS offline four-case check\n'

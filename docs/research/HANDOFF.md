@@ -2,7 +2,7 @@
 
 ## 队列进度更新
 
-跨批次队列已在 3874a0f 通过 Linux CI。当前另有 [参数组合、导出和统计](queue.md)，下方最初的待办用于追溯设计。用户要求优先完善个人电脑离线工具，只跑小规模合成回归。机制研究和大批量运行留给用户安排。现已加入 graph-compare 和 research-select，见队列指南的数值筛选与逐轮比对。跨目录按序号比对及候选逐轮复验使用 research-compare 和 research-replay，见同一指南。已增加按清单恢复的全量和筛选复验、前缀完整性核对及四项离线自检。运行 bash docs/research/check-offline.sh，详见队列指南。后续关注复验扫描和落盘成本、个人电脑部署。
+跨批次队列已在 3874a0f 通过 Linux CI。当前另有 [参数组合、导出和统计](queue.md)，下方最初的待办用于追溯设计。用户要求优先完善个人电脑离线工具，只跑小规模合成回归。机制研究和大批量运行留给用户安排。现已加入 graph-compare 和 research-select，见队列指南的数值筛选与逐轮比对。跨目录按序号比对及候选逐轮复验使用 research-compare 和 research-replay，见同一指南。已增加按清单恢复的全量和筛选复验、前缀完整性核对及四项离线自检。运行 bash docs/research/check-offline.sh，详见队列指南。已增加 research-space、按批检查磁盘余量、流式复验校验及 Linux 本地打包。下一步关注独立电脑的实际运行数据和复验落盘成本。
 
 ## 原始队列设计与验收基线
 
