@@ -419,6 +419,15 @@ mod parameters_v2 {
 /// Expand an ordered list of independent overrides. Validate every snapshot
 /// before admitting any work. Missing values inherit the base, null is invalid.
 pub fn batch_snapshots(json: &str) -> Result<Vec<String>, Error> {
+    expand_batch(json, false)
+}
+
+/// Research-only compact edge masks. The legacy batch API rejects this field.
+pub fn edge_batch_snapshots(json: &str) -> Result<Vec<String>, Error> {
+    expand_batch(json, true)
+}
+
+fn expand_batch(json: &str, masked: bool) -> Result<Vec<String>, Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Batch {
@@ -430,6 +439,8 @@ pub fn batch_snapshots(json: &str) -> Result<Vec<String>, Error> {
     struct Case {
         #[serde(default, deserialize_with = "field")]
         seed: Option<u32>,
+        #[serde(default, deserialize_with = "field")]
+        mask: Option<u64>,
         #[serde(default, deserialize_with = "field")]
         amount: Option<f64>,
         #[serde(default, deserialize_with = "parameters")]
@@ -448,6 +459,19 @@ pub fn batch_snapshots(json: &str) -> Result<Vec<String>, Error> {
     let mut total = 0;
     for case in cases {
         let mut spec: Spec = serde_json::from_str(&template).map_err(Error::Spec)?;
+        match (masked, case.mask) {
+            (false, None) => (),
+            (true, Some(mask)) if (1..=63).contains(&spec.edges.len())
+                && mask < (1u64 << spec.edges.len()) => {
+                let mut bit = 1u64;
+                spec.edges.retain(|_| {
+                    let included = mask & bit != 0;
+                    bit <<= 1;
+                    included
+                });
+            }
+            _ => return Err(Error::Invalid("unexpected or invalid edge mask")),
+        }
         if let Some(seed) = case.seed {
             if !matches!(spec.input, Some(Input::Random(_))) {
                 return Err(Error::Invalid("seed requires a random input graph"));
@@ -463,4 +487,28 @@ pub fn batch_snapshots(json: &str) -> Result<Vec<String>, Error> {
         snapshots.push(snapshot);
     }
     Ok(snapshots)
+}
+
+#[cfg(test)]
+mod edge_batch_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn masks_are_bounded_and_research_only() {
+        let mut data = json!({
+            "base":{"format":"fixed-pulse-v1","nodes":["a","b"],"source":"a",
+                    "route":"copy","observers":["b"],"amount":1,"rounds":3,
+                    "edges":[{"from":"a","to":"b","weight":1}]},
+            "cases":[{"mask":0},{"mask":1}]
+        });
+        assert!(batch_snapshots(&data.to_string()).is_err());
+        let snapshots = edge_batch_snapshots(&data.to_string()).unwrap();
+        assert_eq!(snapshots.len(), 2);
+        for cases in [json!([{}]), json!([{"mask":2}]), json!([{"mask":null}]),
+                      json!([{"mask":1,"unknown":1}]), json!(vec![json!({"mask":0});65])] {
+            data["cases"] = cases;
+            assert!(edge_batch_snapshots(&data.to_string()).is_err());
+        }
+    }
 }

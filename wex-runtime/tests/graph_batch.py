@@ -505,7 +505,7 @@ with tempfile.TemporaryDirectory(prefix="offline check ") as tmp:
     subprocess.run(package,check=True,timeout=10,env=env)
     assert subprocess.run(package,capture_output=True,timeout=10,env=env).returncode != 0
     moved = bundle.rename(Path(tmp) / "copied bundle")
-    for sample in ["edges.json", "queue.json"]:
+    for sample in ["edges.json", "edges-packed.json", "queue.json"]:
         assert (moved/"docs/research"/sample).read_bytes() == script.with_name(sample).read_bytes()
     env.pop("WEX_RUNTIME")
     subprocess.run(["bash",moved/"check.sh"],check=True,timeout=40,env=env)
@@ -590,6 +590,64 @@ with tempfile.TemporaryDirectory() as folder:
     call("research-create","bad",body=dict(huge,amounts=[1,2]),fail=True)
     for name in ["big1","big2"]:
         call("research-create",name,body=huge)
+    call("research-estimate","big1",fail=True)
     call(*create,body=dict(plans=["big1","big2"],budget=2**64-1),fail=True)
     assert not (root/".graph-batch.json").exists()
     print("PASS edge domain and aggregate count overflow rejected before execution")
+
+
+def estimate(*args, events=None, fail=False):
+    data = b""
+    if events is not None:
+        args = (*args,"--from-progress")
+        data = b"".join(json.dumps(event).encode()+b"\n" for event in events)
+    p = subprocess.run([binary,root,*args],input=data,capture_output=True,timeout=5)
+    assert (p.returncode != 0) == fail, (args,p.stderr)
+    if not fail:
+        return json.loads(p.stdout)
+
+
+with tempfile.TemporaryDirectory(prefix="budget ") as folder:
+    root = Path(folder)
+    packed = json.loads((examples/"edges-packed.json").read_bytes())
+    for name, definition in [("single",edges),("packed",packed)]:
+        call("research-create",name,body=definition)
+    call("research-queue-create","pair",body=dict(plans=["single","packed"],budget=8))
+    estimate_queue = ("research-queue-estimate","pair")
+    before = {p.name:p.read_bytes() for p in root.iterdir()}
+    budget = estimate(*estimate_queue)
+    assert budget["cases"] == 8 and budget["batches"] == 6
+    assert budget["rounds"] == budget["observed_values"] == 24
+    assert budget["estimated_seconds"] is None and budget["available_bytes"] > 0
+    assert estimate("research-estimate","packed")["batches"] == 2
+    assert before == {p.name:p.read_bytes() for p in root.iterdir()}
+    cmd = ("research-queue-run","pair")
+    partial,events = with_progress(*cmd,"--batches","5")
+    assert partial["completed"] == 7 and [e["batch_id"] for e in events][-1] == "packed-0"
+    assert call("research-window","packed","3")["batch"] is None
+    calibrated = estimate(*estimate_queue,events=events)
+    assert calibrated["estimated_seconds"] > 0 and calibrated["estimated_allocated_bytes"] > 0
+    assert [p["sample_cases"] for p in calibrated["plans"]] == [4,3]
+    assert estimate(*estimate_queue,events=events[:1])["estimated_seconds"] is None
+    for invalid in [[],events*2,[dict(events[0],id="other")],[dict(events[0],extra=1)],
+                    [dict(events[0],plan_checksum="changed")]]:
+        estimate(*estimate_queue,events=invalid,fail=True)
+    done,tail = with_progress(*cmd)
+    assert done["finished"] and done["completed"] == 8
+    assert [event["batch_id"] for event in tail] == ["packed-3"]
+    full = estimate(*estimate_queue,events=events+tail)
+    actual = sum(p.stat().st_blocks*512 for p in root.glob("graph-*.json"))
+    assert full["estimated_allocated_bytes"] == actual
+    assert call("research-verify","packed","recheck")["verified"] == 4
+    pairs = subprocess.check_output([binary,root,"research-compare","single",root,"packed","0"],timeout=5)
+    assert all(row["within_tolerance"] and row["same_snapshot"]
+               for row in map(json.loads,pairs.splitlines()))
+    call("graph-batch","badmask",body=dict(base=edges["base"],cases=[dict(mask=1)]),fail=True)
+    call("research-create","crossing",body=dict(packed,amounts=[1,2],budget=8))
+    assert call("research-local","crossing")["completed"] == 8
+    for i in range(8):
+        saved = json.loads((root/f"graph-v1-crossing-{i//3*3}-{i%3+1:02}.json").read_bytes())
+        snap = json.loads(saved["snapshot"])
+        assert snap["amount"] == 1+i//4
+        assert snap["edges"] == [edge for n,edge in enumerate(edges["base"]["edges"]) if i & (1<<n)]
+    print("PASS read-only estimates, measured projections and 4 vs 2 batches",full,flush=True)

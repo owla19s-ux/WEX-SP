@@ -103,7 +103,9 @@ pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()>
 }
 
 pub fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Result<serde_json::Value> {
-    let value = reconcile(tasks, id, body, body.is_some())?;
+    let snapshots = body.map(graph::batch_snapshots).transpose()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let value = reconcile(tasks, id, snapshots.as_deref(), body.is_some())?;
     if value.is_null() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "unknown batch"));
     }
@@ -111,16 +113,14 @@ pub fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Re
 }
 
 // A read-only caller can also supply expected snapshots for identity checks.
-pub(super) fn reconcile(tasks: &GraphTasks, id: &str, body: Option<&str>, submit: bool)
+pub(super) fn reconcile(tasks: &GraphTasks, id: &str, snapshots: Option<&[String]>, submit: bool)
     -> io::Result<serde_json::Value>
 {
     if !valid(id) || id.len() > 61 || !cfg!(target_os = "linux") {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let request = if let Some(raw) = body {
-        let snapshots = graph::batch_snapshots(raw)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-        let mut batch = Batch { id: id.into(), snapshots, checksum: 0 };
+    let request = if let Some(snapshots) = snapshots {
+        let mut batch = Batch { id: id.into(), snapshots: snapshots.to_vec(), checksum: 0 };
         batch.checksum = batch.digest()?;
         Some(batch)
     } else { None };

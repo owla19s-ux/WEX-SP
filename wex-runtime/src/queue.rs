@@ -128,3 +128,20 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, args: &[String]) -> io::Res
     }
     Ok(())
 }
+
+pub(crate) fn estimate_command(dir: &str, op: &str, id: &str, args: &[String]) -> io::Result<()> {
+    check_id(id)?;
+    let calibrated = match args {
+        [] => false,
+        [flag] if flag == "--from-progress" => true,
+        _ => return Err(io::Error::other("expected optional --from-progress")),
+    };
+    let tasks = GraphTasks::open(Path::new(dir))?;
+    let members = if op == "research-queue-estimate" {
+        let queue = Queue::open(&tasks, id, false)?;
+        queue.definition.plans.into_iter().zip(queue.checksums).collect::<Vec<_>>()
+    } else {
+        vec![(id.to_owned(), open_plan(&tasks, id, false)?.digest(id)?)]
+    };
+    estimate::report(&tasks, id, members, calibrated)
+}

@@ -43,6 +43,7 @@ impl Plan {
                 if n > 0 && n - 1 <= u64::from(u32::MAX - seed) => n,
             ("edges-v1", "mask-fastest", None, None, None) if self.batch_size == 1 =>
                 self.edge_masks()?,
+            ("edges-v2", "mask-fastest", None, None, None) => self.edge_masks()?,
             ("grid-v1", "amount-fastest", None, None, Some(sets)) => sets.len() as u64,
             _ => return Err(bad()),
         };
@@ -55,7 +56,7 @@ impl Plan {
         Ok(count)
     }
 
-    fn body(&self, start: u64, len: u64) -> io::Result<String> {
+    fn snapshots(&self, start: u64, len: u64) -> io::Result<Vec<String>> {
         if self.generator == "edges-v1" {
             if len != 1 { return Err(bad()); }
             let masks = self.edge_masks()?;
@@ -68,7 +69,18 @@ impl Plan {
                 include
             });
             let amount = self.amounts[(start / masks) as usize];
-            return Ok(serde_json::to_string(&json!({"base":base,"cases":[{"amount":amount}]}))?);
+            let raw = serde_json::to_string(&json!({"base":base,"cases":[{"amount":amount}]}))?;
+            return graph::batch_snapshots(&raw)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e));
+        }
+        if self.generator == "edges-v2" {
+            let masks = self.edge_masks()?;
+            let cases: Vec<_> = (start..start + len).map(|i| json!({
+                "mask": i % masks, "amount": self.amounts[(i / masks) as usize]
+            })).collect();
+            let raw = serde_json::to_string(&json!({"base":self.base,"cases":cases}))?;
+            return graph::edge_batch_snapshots(&raw)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e));
         }
         let mut cases = Vec::new();
         for i in start..start + len {
@@ -83,21 +95,21 @@ impl Plan {
             };
             cases.push(case);
         }
-        Ok(serde_json::to_string(&json!({"base": self.base, "cases": cases}))?)
+        let raw = serde_json::to_string(&json!({"base": self.base, "cases": cases}))?;
+        graph::batch_snapshots(&raw)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
     }
 
     // Validate each distinct parameter group through the engine, without
     // constructing the Cartesian product or running any rounds.
     fn check_domains(&self) -> io::Result<()> {
         // The first mask has no edges. Validate the complete candidate set too.
-        if self.generator == "edges-v1" {
-            graph::batch_snapshots(&self.body(self.edge_masks()? - 1, 1)?)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        if matches!(self.generator.as_str(), "edges-v1" | "edges-v2") {
+            self.snapshots(self.edge_masks()? - 1, 1)?;
         }
         if let Some(sets) = &self.parameter_sets {
             for k in 0..sets.len() {
-                graph::batch_snapshots(&self.body(k as u64 * self.amounts.len() as u64, 1)?)
-                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                self.snapshots(k as u64 * self.amounts.len() as u64, 1)?;
             }
         }
         Ok(())
@@ -127,8 +139,7 @@ fn open_plan(tasks: &GraphTasks, id: &str, create: bool) -> io::Result<Plan> {
         let plan: Plan = serde_json::from_slice(&bytes)?;
         let total = plan.count()?;
         plan.check_domains()?;
-        graph::batch_snapshots(&plan.body(0, total.min(plan.batch_size))?)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        plan.snapshots(0, total.min(plan.batch_size))?;
         let checksum = plan.digest(id)?;
         let data = serde_json::to_vec(&Manifest { plan, checksum })?;
         if data.len() as u64 > LIMIT { return Err(bad()); }
@@ -172,9 +183,9 @@ pub(crate) fn window(dir: &str, id: &str, raw: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("expected a zero-based index inside the plan"))?;
     let start = index - index % source.plan.batch_size;
     let len = source.plan.batch_size.min(source.total - start);
-    let body = source.plan.body(start, len)?;
+    let snapshots = source.plan.snapshots(start, len)?;
     let batch_id = format!("{id}-{start}");
-    let status = batch::reconcile(&source.tasks, &batch_id, Some(&body), false)?;
+    let status = batch::reconcile(&source.tasks, &batch_id, Some(&snapshots), false)?;
     writeln!(io::stdout().lock(), "{}", json!({
         "id": id, "total": source.total, "start": start, "count": len,
         "batch_id": batch_id, "batch": status
@@ -267,28 +278,30 @@ fn process(tasks: &GraphTasks, op: &str, id: &str, plan: &Plan, options: &Option
     let mut submitted = 0;
     let (mut completed, mut failed, mut interrupted) = (0u64, 0u64, 0u64);
     while start < total {
+        let started = std::time::Instant::now();
         let len = plan.batch_size.min(total - start);
-        let body = plan.body(start, len)?;
+        let snapshots = plan.snapshots(start, len)?;
         let batch_id = format!("{id}-{start}");
         let submit = local.is_some() || run || op == "research-step";
         // Only new work needs a space check. Never block reconciliation of an
         // already admitted batch, even if the free space has fallen since.
-        let mut status = batch::reconcile(&tasks, &batch_id, Some(&body), submit && floor.is_none())?;
+        let mut status = batch::reconcile(&tasks, &batch_id, Some(&snapshots), submit && floor.is_none())?;
         if let Some(bytes) = floor {
             if submit && status.is_null() {
                 space::check(&tasks.root, bytes, len)?;
-                status = batch::reconcile(&tasks, &batch_id, Some(&body), true)?;
+                status = batch::reconcile(&tasks, &batch_id, Some(&snapshots), true)?;
             }
         }
         if export && status["finished"] != true {
             return Err(io::Error::other("export requires all batches to finish"));
         }
         if status.is_null() { break; }
+        let fresh = status["new"] == true;
         let mut drained = false;
         if let Some(engine) = local {
             if status["finished"] != true {
                 engine.drain(&batch_id)?;
-                status = batch::reconcile(&tasks, &batch_id, Some(&body), false)?;
+                status = batch::reconcile(&tasks, &batch_id, Some(&snapshots), false)?;
                 if status["finished"] != true {
                     return Err(io::Error::other("local batch did not archive"));
                 }
@@ -328,7 +341,11 @@ fn process(tasks: &GraphTasks, op: &str, id: &str, plan: &Plan, options: &Option
         if drained {
             drained_now += 1;
             if options.progress {
+                let measurement = if fresh && failed == 0 && interrupted == 0 {
+                    estimate::measure(tasks, &batch_id, len, started.elapsed())
+                } else { None };
                 writeln!(io::stderr().lock(), "{}", json!({
+                    "measurement":measurement, "plan_checksum":plan.digest(id)?.to_string(),
                     "id":id, "batch_id":batch_id, "batches_now":drained_now,
                     "total":total, "submitted":submitted, "completed":completed,
                     "failed":failed, "interrupted":interrupted, "finished":start == total
@@ -566,8 +583,8 @@ impl<'a> Results<'a> {
         let batch_id = format!("{}-{start}", self.id);
         if self.batch["id"].as_str() != Some(batch_id.as_str()) {
             let len = self.plan.batch_size.min(self.total - start);
-            let body = self.plan.body(start, len)?;
-            self.batch = batch::reconcile(&self.tasks, &batch_id, Some(&body), false)?;
+            let snapshots = self.plan.snapshots(start, len)?;
+            self.batch = batch::reconcile(&self.tasks, &batch_id, Some(&snapshots), false)?;
             if self.batch["finished"] != true {
                 return Err(io::Error::other(format!("unfinished batch {batch_id}")));
             }
@@ -671,3 +688,7 @@ pub(crate) mod space;
 
 #[path = "queue.rs"]
 pub(crate) mod queue;
+
+
+#[path = "estimate.rs"]
+mod estimate;

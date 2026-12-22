@@ -11,7 +11,9 @@ run=$(mktemp -d)
 printf 'Runtime directory: %s\n' "$run"
 runtime() { "$WEX_RUNTIME" "$run" "$@"; }
 runtime research-create grid < docs/research/grid.json
-timeout 30s "$WEX_RUNTIME" "$run" research-local grid 1 --batches 2 --progress
+runtime research-estimate grid
+timeout 30s "$WEX_RUNTIME" "$run" research-local grid 1 --batches 2 --progress 2> "$run/progress.jsonl"
+runtime research-estimate grid --from-progress < "$run/progress.jsonl"
 runtime research-window grid 3
 runtime research-select grid < docs/research/select.json > "$run/candidates.jsonl"
 test "$(wc -l < "$run/candidates.jsonl")" -eq 2

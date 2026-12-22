@@ -229,3 +229,29 @@ queue.json 的 plans 按执行顺序列出同一目录中不同的清单 ID，bu
 edges-v1 将 base.edges 视为有序候选边，固定节点、方向、权重和观察点。每条候选边只有保留或移除两种情况。先验证完整候选图，拒绝重复边或无效节点。候选边数 E 为 1 至 63，组合数为 2 的 E 次方乘 amounts 长度，仍受清单和队列预算限制。组合数量增长很快，请从小样例开始。
 
 order 使用 mask-fastest。每个输入幅度下，掩码从 0 开始递增，最低位对应第一条边。样例依次为无边、仅第一条、仅第二条、两条都在。按全局序号生成当前图。现有引擎的单批共享同一模板，因此这个版本要求 batch_size 为 1。每个结构会生成独立批次文件，规划磁盘时需计入。样例仅验证生成和复验流程，不作机制判断。
+
+## 运行前资源预算
+
+单计划用 research-estimate，整队用 research-queue-estimate。两者只读清单，不执行、提交或生成全部方案。以下例子在 Linux 离线包根目录运行。中间的 research-local-step 会实际执行第一批，结果可由后续 research-local 接续。
+
+```sh
+bin="$PWD/wex-runtime"
+run="$(mktemp -d "$HOME/wex-budget.XXXXXXXX")"
+"$bin" "$run" research-create packed < docs/research/edges-packed.json
+"$bin" "$run" research-estimate packed
+"$bin" "$run" research-local-step packed 128 --progress 2> "$run/first.jsonl" &&
+  "$bin" "$run" research-estimate packed --from-progress < "$run/first.jsonl"
+```
+
+- cases、batches、rounds 和 observed_values 分别是全计划的任务数、批次数、累计轮数和观察点采样值个数。对已部分运行的清单，仍按从头执行计算。超出整数范围时明确报错。
+- available_bytes 取当前文件系统的可用空间。disk_allowance_bytes 按每份结果和每份批次清单各 4 MiB 计算保守规划额度，working_allowance_bytes 另计任务槽和临时文件共 8 MiB。额度通常远高于实际用量，不锁定空间。运行时仍建议指定磁盘余量。
+- estimated_seconds 和 estimated_allocated_bytes 默认是 null。加 --from-progress 后，读入成功前台运行的进度行，按实测每项用时、每项结果分配空间和每批清单分配空间分别线性外推。耗时包含批次生成、可选磁盘检查、执行和归档核对。未计入进程启动、历史扫描、复验、其他文件和文件系统元数据。内存峰值需另行实测。
+- 样本只用相同计划 ID 和清单内容的新批次。请使用新的日志路径，保留原始进度行。日志上限 4 MiB。重复批次、无效数据、混入诊断文字、接续未完成批次等产生的空测量值会被拒绝。使用同一台电脑、同一文件系统和相同运行参数。第一批可能比后续结构更稀疏，小样本只适合粗估。
+
+多清单示例中可在首次执行前运行 `"$bin" "$run" research-queue-estimate demo`。将 research-queue-run 的 --progress 标准错误保存为 JSONL，再以 --from-progress 读入。每份计划须至少有一个样本才会给出全队列的时间和空间外推。缺少样本时可查看 plans 中已测的部分。
+
+## 结构合批
+
+[edges-packed.json](edges-packed.json) 使用 edges-v2。它与 edges-v1 的全局序号、掩码顺序和快照语义一致，支持 batch_size 取 1 至 64。每批只传一个候选图和各项的掩码、幅度。批次输入仍限 256 KiB，展开快照合计最多 1 MiB，后续批次会单独验证。原 graph-batch 命令仍拒绝 mask 字段。
+
+四项样例的 batch_size 为 3，分成 3+1 两批，保留四份独立结果。已有 edges-v1 计划保持单项成批。更换生成器或批次大小时使用新的计划 ID，比对时按全局序号对齐。

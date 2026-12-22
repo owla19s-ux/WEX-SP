@@ -7,7 +7,7 @@ pub(super) fn parse_mib(raw: &str) -> io::Result<u64> {
         .ok_or_else(|| io::Error::other("expected a positive free-space floor in MiB"))
 }
 
-fn available(root: &Path) -> io::Result<u64> {
+pub(super) fn available(root: &Path) -> io::Result<u64> {
     let output = std::process::Command::new("df")
         .env("LC_ALL", "C").env_remove("POSIXLY_CORRECT")
         .args(["--block-size=1", "--output=avail", "--"]).arg(root).output()?;

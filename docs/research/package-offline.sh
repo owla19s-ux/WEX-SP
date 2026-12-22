@@ -15,7 +15,7 @@ test -x "$WEX_RUNTIME"
 mkdir -- "$out"
 mkdir "$out/docs" "$out/docs/research"
 install -m 755 "$WEX_RUNTIME" "$out/wex-runtime"
-cp docs/research/{check-offline.sh,queue.md,grid.json,select.json,sweep65.json,edges.json,queue.json} "$out/docs/research/"
+cp docs/research/{check-offline.sh,queue.md,grid.json,select.json,sweep65.json,edges.json,edges-packed.json,queue.json} "$out/docs/research/"
 cat > "$out/check.sh" <<'CHECK'
 #!/usr/bin/env bash
 set -euo pipefail
