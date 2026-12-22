@@ -1,5 +1,6 @@
-//! Linux runtime for graph execution, durable tasks and local archives.
+//! Linux or Windows runtime for graph execution, durable tasks and local archives.
 use std::io;
+mod platform;
 
 pub mod graph_store;
 pub mod tasks;

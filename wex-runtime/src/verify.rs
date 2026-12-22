@@ -74,8 +74,8 @@ impl Progress {
         let mut file = File::create_new(&tmp)?;
         file.write_all(&serde_json::to_vec(self)?)?;
         file.sync_all()?;
-        fs::rename(tmp, path)?;
-        File::open(root)?.sync_all()
+        crate::platform::rename(tmp, path)?;
+        crate::platform::sync_dir(root)
     }
 
     fn summary(&self, id: &str, session: &str, total: u64, now: u64) -> Value {

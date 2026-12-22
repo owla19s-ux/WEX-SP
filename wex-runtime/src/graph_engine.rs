@@ -5,7 +5,16 @@ use std::{fs::OpenOptions, thread, time::Duration};
 
 impl GraphTasks {
     pub(super) fn guard(&self) -> io::Result<File> {
+        #[cfg(not(windows))]
         let f = File::open(&self.root)?;
+        #[cfg(windows)]
+        let f = {
+            let path = self.root.join(".graph-transaction.lock");
+            if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+                return Err(invalid());
+            }
+            OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?
+        };
         f.lock()?;
         Ok(f)
     }
@@ -44,8 +53,8 @@ impl GraphTasks {
             return Err(invalid());
         }
         if notify { self.write_notice(job)?; }
-        fs::rename(self.slot(), dest)?;
-        File::open(&self.root)?.sync_all()
+        crate::platform::rename(self.slot(), dest)?;
+        crate::platform::sync_dir(&self.root)
     }
 
     fn write_notice(&self, job: &Record) -> io::Result<()> {
@@ -66,9 +75,9 @@ impl GraphTasks {
         writeln!(file, "{}", serde_json::json!({"id":job.id,"status":status}))?;
         file.sync_all()?;
         drop(file);
-        fs::rename(tmp, out.join(&job.id))?;
-        File::open(out)?.sync_all()?;
-        File::open(&self.root)?.sync_all()?;
+        crate::platform::rename(tmp, out.join(&job.id))?;
+        crate::platform::sync_dir(out)?;
+        crate::platform::sync_dir(&self.root)?;
         Ok(())
     }
 
@@ -132,7 +141,7 @@ pub(crate) fn run_engine(dir: &str, ms: u64) -> io::Result<()> {
 }
 
 pub fn run_mode(dir: &str, ms: u64, on_ready: Option<fn(&Path) -> io::Result<()>>) -> io::Result<()> {
-    if !cfg!(target_os = "linux") || ms > 1000 || (on_ready.is_some() && ms == 0) {
+    if !cfg!(any(target_os = "linux", windows)) || ms > 1000 || (on_ready.is_some() && ms == 0) {
         return Err(invalid());
     }
     let tasks = GraphTasks::open(Path::new(dir))?;
@@ -280,7 +289,7 @@ impl GraphTasks {
         let _guard = self.guard()?;
         let out = event_dir(&self.root, ".graph-outbox")?;
         let inbox = event_dir(&self.root, ".graph-received")?;
-        File::open(&self.root)?.sync_all()?;
+        crate::platform::sync_dir(&self.root)?;
         let mut moved = false;
         for entry in fs::read_dir(&out)?.take(64) {
             let entry = entry?;
@@ -291,12 +300,12 @@ impl GraphTasks {
             if !entry.file_type()?.is_file() || !self.path(id).try_exists()? {
                 continue;
             }
-            fs::rename(entry.path(), inbox.join(id))?;
+            crate::platform::rename(entry.path(), inbox.join(id))?;
             moved = true;
         }
         if moved {
-            File::open(inbox)?.sync_all()?;
-            File::open(out)?.sync_all()?;
+            crate::platform::sync_dir(inbox)?;
+            crate::platform::sync_dir(out)?;
         }
         Ok(())
     }
@@ -406,7 +415,7 @@ impl GraphTasks {
 // Recovery is explicit and always creates a distinct task. The prior
 // interruption and its terminal notice stay immutable.
 pub(crate) fn recover(dir: &str, source: &str, target: &str) -> io::Result<()> {
-    if !cfg!(target_os = "linux") || !valid(source) || !valid(target) || source == target {
+    if !cfg!(any(target_os = "linux", windows)) || !valid(source) || !valid(target) || source == target {
         return Err(io::Error::other("invalid recovery request"));
     }
     let tasks = GraphTasks::open(Path::new(dir))?;

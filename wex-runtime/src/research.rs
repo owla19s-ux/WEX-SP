@@ -179,8 +179,8 @@ fn open_plan(tasks: &GraphTasks, id: &str, create: bool) -> io::Result<Plan> {
             let mut file = File::create_new(&tmp)?;
             file.write_all(&data)?;
             file.sync_all()?;
-            fs::rename(tmp, path)?;
-            File::open(&tasks.root)?.sync_all()?;
+            crate::platform::rename(tmp, path)?;
+            crate::platform::sync_dir(&tasks.root)?;
             Ok(serde_json::from_slice::<Manifest>(&data)?.plan)
         }
         Err(e) => Err(e),
@@ -560,8 +560,8 @@ mod tests {
 }
 
 fn check_id(id: &str) -> io::Result<()> {
-    if !cfg!(target_os = "linux") || !valid(id) || id.len() > 40 {
-        return Err(io::Error::other("expected a Linux research ID of 1 to 40 characters"));
+    if !cfg!(any(target_os = "linux", windows)) || !valid(id) || id.len() > 40 {
+        return Err(io::Error::other("expected a research ID of 1 to 40 characters"));
     }
     Ok(())
 }

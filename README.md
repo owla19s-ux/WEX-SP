@@ -1,5 +1,7 @@
 # WEX-SP 独立实验平台
 
+[Windows x64 免安装版说明](windows/README.txt) · 开发者在 Windows x64 安装 Rust、Python 3.12 和 PyInstaller 6.16.0 后执行 `python windows/build.py`，产物位于 `wex-server/target/portable/`。
+
 [四项离线自检与断点复验](docs/research/queue.md#一条命令做离线自检) · [Linux 离线打包](docs/research/queue.md#个人电脑离线包) · [个人电脑前台运行](docs/research/queue.md#个人电脑前台运行) · [多清单队列](docs/research/queue.md#多清单队列) · [运行前资源预算](docs/research/queue.md#运行前资源预算) · [本地实验工作台](docs/research/queue.md#本地实验工作台)
 
 仓库包含 Rust 计算引擎、管理服务、共享数据类型和公开合成网页。

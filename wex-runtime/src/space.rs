@@ -1,4 +1,4 @@
-//! Optional Linux free-space admission check. No file removal or reservation.
+//! Optional Linux or Windows free-space admission check. No file removal or reservation.
 use super::*;
 
 pub(super) fn parse_mib(raw: &str) -> io::Result<u64> {
@@ -7,6 +7,10 @@ pub(super) fn parse_mib(raw: &str) -> io::Result<u64> {
         .ok_or_else(|| io::Error::other("expected a positive free-space floor in MiB"))
 }
 
+#[cfg(windows)]
+pub(super) use crate::platform::available;
+
+#[cfg(not(windows))]
 pub(super) fn available(root: &Path) -> io::Result<u64> {
     let output = std::process::Command::new("df")
         .env("LC_ALL", "C").env_remove("POSIXLY_CORRECT")
@@ -33,7 +37,7 @@ pub(super) fn check(root: &Path, floor: u64, cases: u64) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Default)]
 struct Usage {
     files: u64,
@@ -41,19 +45,19 @@ struct Usage {
     allocated: u64,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Usage {
     fn scan(&mut self, dir: &Path) -> io::Result<()> {
-        use std::os::unix::fs::MetadataExt;
         for entry in fs::read_dir(dir)? {
-            let metadata = match entry?.metadata() {
+            let entry = entry?;
+            let metadata = match entry.metadata() {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 other => other?,
             };
             if metadata.is_file() {
                 self.files += 1;
                 self.logical = self.logical.checked_add(metadata.len()).ok_or_else(bad)?;
-                let bytes = metadata.blocks().checked_mul(512).ok_or_else(bad)?;
+                let bytes = crate::platform::allocated(&entry.path(), &metadata)?;
                 self.allocated = self.allocated.checked_add(bytes).ok_or_else(bad)?;
             }
         }
@@ -61,7 +65,7 @@ impl Usage {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn report(dir: &str) -> io::Result<()> {
     let tasks = GraphTasks::open(Path::new(dir))?;
     let free = available(&tasks.root)?;
@@ -88,7 +92,7 @@ pub(crate) fn report(dir: &str) -> io::Result<()> {
     }))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) fn report(_: &str) -> io::Result<()> {
-    Err(io::Error::other("research-space requires Linux"))
+    Err(io::Error::other("research-space requires Linux or Windows"))
 }

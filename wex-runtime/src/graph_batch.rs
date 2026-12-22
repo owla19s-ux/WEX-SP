@@ -1,4 +1,4 @@
-//! One durable ordered queue per trusted Linux runtime. The engine derives
+//! One durable ordered queue per trusted Linux or Windows runtime. The engine derives
 //! progress from published task records, so there is no second progress log.
 use super::*;
 
@@ -104,15 +104,15 @@ impl GraphTasks {
         }
         let dest = self.finished_batch(&batch.id);
         if dest.try_exists()? { return Err(io::Error::other("batch manifest conflict")); }
-        fs::rename(self.batch_path(), dest)?;
-        File::open(&self.root)?.sync_all()?;
+        crate::platform::rename(self.batch_path(), dest)?;
+        crate::platform::sync_dir(&self.root)?;
         Ok(None)
     }
 }
 
 pub(crate) fn batch_command(dir: &str, id: &str, status: bool) -> io::Result<()> {
-    if !valid(id) || id.len() > 61 || !cfg!(target_os = "linux") {
-        return Err(io::Error::other("expected a Linux batch ID of 1 to 61 characters"));
+    if !valid(id) || id.len() > 61 || !cfg!(any(target_os = "linux", windows)) {
+        return Err(io::Error::other("expected a batch ID of 1 to 61 characters"));
     }
     let tasks = GraphTasks::open(Path::new(dir))?;
     let mut raw = String::new();
@@ -137,7 +137,7 @@ pub fn batch_request(tasks: &GraphTasks, id: &str, body: Option<&str>) -> io::Re
 pub(super) fn reconcile(tasks: &GraphTasks, id: &str, snapshots: Option<&[String]>, submit: bool)
     -> io::Result<serde_json::Value>
 {
-    if !valid(id) || id.len() > 61 || !cfg!(target_os = "linux") {
+    if !valid(id) || id.len() > 61 || !cfg!(any(target_os = "linux", windows)) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let request = if let Some(snapshots) = snapshots {
@@ -178,8 +178,8 @@ pub(super) fn reconcile(tasks: &GraphTasks, id: &str, snapshots: Option<&[String
             let mut file = File::create_new(&tmp)?;
             file.write_all(&serde_json::to_vec(&batch)?)?;
             file.sync_all()?;
-            fs::rename(tmp, tasks.batch_path())?;
-            File::open(&tasks.root)?.sync_all()?;
+            crate::platform::rename(tmp, tasks.batch_path())?;
+            crate::platform::sync_dir(&tasks.root)?;
             batch
         }
     };

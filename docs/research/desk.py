@@ -16,7 +16,9 @@ writer = threading.Lock()
 
 
 def run(binary, directory, *args, data=None):
-    p = subprocess.run([binary, directory, *args], input=data or b"", capture_output=True, start_new_session=True)
+    p = subprocess.run([binary, directory, *args], input=data or b"", capture_output=True,
+                       start_new_session=os.name != "nt",
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     if p.returncode:
         raise ValueError(p.stderr.decode(errors="replace")[:500] or "运行失败")
     return json.loads(p.stdout)

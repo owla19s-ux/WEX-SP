@@ -96,8 +96,8 @@ impl GraphTasks {
         let mut f = File::create_new(&tmp)?;
         f.write_all(&serde_json::to_vec(r)?)?;
         f.sync_all()?;
-        fs::rename(tmp, destination)?;
-        File::open(&self.root)?.sync_all()
+        crate::platform::rename(tmp, destination)?;
+        crate::platform::sync_dir(&self.root)
     }
 
     pub fn read(&self, id: &str) -> io::Result<Option<Record>> {
@@ -151,7 +151,7 @@ impl GraphTasks {
             if snapshot != r.snapshot {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            File::open(&self.root)?.sync_all()?;
+            crate::platform::sync_dir(&self.root)?;
             return Ok((r, false));
         }
         if self.active.len() >= MAX_ACTIVE || self.batch_active()? {
@@ -268,11 +268,11 @@ impl Archive {
                 file.write_all(&bytes)?;
                 file.sync_all()?;
                 drop(file);
-                fs::rename(tmp, dest)?;
+                crate::platform::rename(tmp, dest)?;
             }
             Err(e) => return Err(e),
         }
-        File::open(root)?.sync_all()?;
+        crate::platform::sync_dir(root)?;
         println!("archived id={key}");
         Ok(())
     }

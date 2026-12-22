@@ -12,14 +12,13 @@ pub(super) struct Measurement {
 }
 
 // Measurement is optional. Accounting errors must not invalidate a published batch.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(super) fn measure(tasks: &GraphTasks, batch: &str, cases: u64,
                       elapsed: std::time::Duration) -> Option<Measurement> {
-    use std::os::unix::fs::MetadataExt;
-    let allocated = |path| {
-        let m = fs::symlink_metadata(path).ok()?;
+    let allocated = |path: PathBuf| {
+        let m = fs::symlink_metadata(&path).ok()?;
         if !m.is_file() { return None; }
-        m.blocks().checked_mul(512)
+        crate::platform::allocated(&path, &m).ok()
     };
     let mut records = 0u64;
     for n in 1..=cases {
@@ -31,7 +30,7 @@ pub(super) fn measure(tasks: &GraphTasks, batch: &str, cases: u64,
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(super) fn measure(_: &GraphTasks, _: &str, _: u64, _: std::time::Duration) -> Option<Measurement> {
     None
 }

@@ -143,8 +143,8 @@ pub struct Vault {
 impl Vault {
     /// Operator-controlled local directory; no cloud/local synchronization.
     pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
-        if !cfg!(target_os = "linux") {
-            return Err(fault(io::ErrorKind::Unsupported, "Linux local vault only"));
+        if !cfg!(any(target_os = "linux", windows)) {
+            return Err(fault(io::ErrorKind::Unsupported, "Linux or Windows local vault only"));
         }
         let root = fs::canonicalize(root)?;
         if !root.is_dir() {
@@ -179,7 +179,7 @@ impl Vault {
         Ok(r)
     }
 
-    fn sync(&self) -> io::Result<()> { File::open(&self.root)?.sync_all() }
+    fn sync(&self) -> io::Result<()> { crate::platform::sync_dir(&self.root) }
 
     pub fn import(&mut self, reader: impl Read) -> io::Result<Archive> {
         let record = Archive::decode(reader)?;
@@ -209,7 +209,7 @@ impl Vault {
             writeln!(f, "{}", record.json()?)?;
             f.sync_all()?;
         }
-        fs::rename(temp, path)?;
+        crate::platform::rename(temp, path)?;
         self.sync().map_err(|_| fault(io::ErrorKind::Other, "vault sync failed; archive receipt unconfirmed"))?;
         Ok(record)
     }

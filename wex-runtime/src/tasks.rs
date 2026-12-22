@@ -70,8 +70,8 @@ impl Store {
     }
 
     fn open_lock(root: impl AsRef<Path>, create: bool) -> io::Result<Self> {
-        if !cfg!(target_os = "linux") {
-            return Err(error(io::ErrorKind::Unsupported, "this task-store prototype supports Linux only"));
+        if !cfg!(any(target_os = "linux", windows)) {
+            return Err(error(io::ErrorKind::Unsupported, "this task-store prototype supports Linux or Windows only"));
         }
         let root = fs::canonicalize(root)?;
         if !root.is_dir() {
@@ -97,7 +97,7 @@ impl Store {
     }
 
     fn sync_dir(&self) -> io::Result<()> {
-        File::open(&self.root)?.sync_all()
+        crate::platform::sync_dir(&self.root)
     }
 
     fn persist(&self, task: &Task) -> io::Result<()> {
@@ -114,7 +114,7 @@ impl Store {
             f.write_all(encode(task).as_bytes())?;
             f.sync_all()?;
         }
-        fs::rename(&temp, path)?;
+        crate::platform::rename(&temp, path)?;
         self.sync_dir().map_err(|e| io::Error::other(format!("record may have been replaced but directory sync failed; recheck status: {e}")))
     }
 

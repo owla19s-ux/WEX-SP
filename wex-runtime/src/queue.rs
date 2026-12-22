@@ -73,8 +73,8 @@ impl Queue {
                     let mut file = File::create_new(&tmp)?;
                     file.write_all(&data)?;
                     file.sync_all()?;
-                    fs::rename(tmp, &path)?;
-                    File::open(&tasks.root)?.sync_all()?;
+                    crate::platform::rename(tmp, &path)?;
+                    crate::platform::sync_dir(&tasks.root)?;
                     data
                 }
                 Err(e) => return Err(e),
