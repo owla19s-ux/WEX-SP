@@ -34,25 +34,56 @@ pub(super) fn check(root: &Path, floor: u64, cases: u64) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Usage {
+    files: u64,
+    logical: u64,
+    allocated: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl Usage {
+    fn scan(&mut self, dir: &Path) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        for entry in fs::read_dir(dir)? {
+            let metadata = match entry?.metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                other => other?,
+            };
+            if metadata.is_file() {
+                self.files += 1;
+                self.logical = self.logical.checked_add(metadata.len()).ok_or_else(bad)?;
+                let bytes = metadata.blocks().checked_mul(512).ok_or_else(bad)?;
+                self.allocated = self.allocated.checked_add(bytes).ok_or_else(bad)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn report(dir: &str) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let tasks = GraphTasks::open(Path::new(dir))?;
     let free = available(&tasks.root)?;
-    let (mut files, mut logical, mut allocated) = (0u64, 0u128, 0u128);
-    for entry in fs::read_dir(&tasks.root)? {
-        let metadata = match entry?.metadata() {
+    let mut top = Usage::default();
+    top.scan(&tasks.root)?;
+    let mut notices = Usage::default();
+    // A delivery moves from outbox to received. Only visit known directories.
+    // Avoid holding the engine lock across a potentially large directory scan.
+    for name in [".graph-received", ".graph-outbox"] {
+        let dir = tasks.root.join(name);
+        match fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            other => other?,
-        };
-        if metadata.is_file() {
-            files += 1;
-            logical += u128::from(metadata.len());
-            allocated += u128::from(metadata.blocks()) * 512;
+            Err(e) => return Err(e),
+            Ok(m) if m.is_dir() => notices.scan(&dir)?,
+            _ => return Err(io::Error::other("invalid runtime notice directory")),
         }
     }
     writeln!(io::stdout().lock(), "{}", json!({
-        "files": files, "logical_bytes": u64::try_from(logical).map_err(|_| bad())?,
-        "allocated_bytes": u64::try_from(allocated).map_err(|_| bad())?,
+        "files": top.files, "logical_bytes": top.logical, "allocated_bytes": top.allocated,
+        "notice_files": notices.files, "notice_allocated_bytes": notices.allocated,
+        "runtime_logical_bytes": top.logical.checked_add(notices.logical).ok_or_else(bad)?,
+        "runtime_allocated_bytes": top.allocated.checked_add(notices.allocated).ok_or_else(bad)?,
         "available_bytes": free
     }))
 }

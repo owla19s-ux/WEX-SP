@@ -194,7 +194,19 @@ def sweep(restart):
         assert call("research-run","demo","1099511627776") == summary
         usage = call("research-space")
         assert usage["logical_bytes"] == sum(p.stat().st_size for p in root.iterdir() if p.is_file())
-        print("PASS disk floor before admission, resume and directory usage",usage,flush=True)
+        notices = list((root/".graph-outbox").iterdir())
+        assert len(notices) == usage["notice_files"] == 65
+        assert usage["runtime_allocated_bytes"] == usage["allocated_bytes"] + sum(
+            p.stat().st_blocks * 512 for p in notices)
+        assert usage["runtime_logical_bytes"] == usage["logical_bytes"] + sum(
+            p.stat().st_size for p in notices)
+        received = root/".graph-received"
+        received.mkdir()
+        notices[0].rename(received/notices[0].name)
+        moved = call("research-space")
+        assert moved["notice_files"] == 65
+        assert moved["runtime_allocated_bytes"] == usage["runtime_allocated_bytes"]
+        print("PASS disk floor, resume and notice-aware directory usage",usage,flush=True)
         assert len(list(root.glob("graph-v1-*.json"))) == 65
         results = []
         for i in range(65):
@@ -359,6 +371,11 @@ with tempfile.TemporaryDirectory() as folder:
     call(*selected,body=query,fail=True)
     print("PASS changed prefix rejected even for skipped cases and fresh mismatch detected")
 
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    (root/".graph-outbox").symlink_to(root, target_is_directory=True)
+    call("research-space", fail=True)
 
 # Run the documented local smoke test against the binary built by this test.
 import os

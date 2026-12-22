@@ -144,6 +144,8 @@ bash check.sh
 "$bin" "$run" research-run demo 1024
 ```
 
-research-space 统计运行目录直属普通文件，包含其他实验、临时文件和导出。不跟随符号链接，不递归。logical_bytes 为文件长度之和，allocated_bytes 为文件系统分配的块字节数之和，available_bytes 为 GNU df 报告的可用字节。运行中查询只是近似快照。硬链接会按文件名分别计入。
+估算长跑磁盘成本时优先使用 research-space 的 runtime_allocated_bytes 增量，包含顶层普通文件和 .graph-outbox、.graph-received 中的通知文件。runtime_logical_bytes 为相同范围的文件长度总和。notice_files 和 notice_allocated_bytes 单列通知文件数及其分配空间。logical_bytes 与 allocated_bytes 只统计顶层普通文件。available_bytes 为 GNU df 报告的可用字节。
+
+统计包括目录内其他实验、临时文件及导出，不遍历其他子目录，不跟随符号链接，不含目录自身及文件系统元数据。硬链接按文件名分别计入。运行中查询是近似快照，通知移动时可能漏计，建议停机后再测量。
 
 research-run 和 research-step 末尾可加正整数，单位 MiB。示例希望留出 1024 MiB。每次新提交前检查可用空间，另为每项结果以及批次清单、引擎槽和临时写入各预留 4 MiB 的估算额度。64 项批次在示例中需要至少 1292 MiB。余量不足或读取失败会停止新提交，释放空间后重复原命令。已提交批次照常运行，已完成记录仍能查询。省略参数时沿用原有行为。该检查只在本次命令中有效，不锁定空间，不覆盖并发写入、配额、inode 耗尽或后续导出。请为其他写入留出余量。工具不会自动删除实验数据。
