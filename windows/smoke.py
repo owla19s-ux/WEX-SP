@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import urllib.request
+import urllib.error
 import zipfile
 
 
@@ -23,8 +24,11 @@ def desk(app):
             body = json.dumps(dict(action=action, name=name, kind=kind, **kwargs)).encode()
             request = urllib.request.Request(url + "/api", body, {
                 "Origin": url, "Content-Type": "application/json", "X-Session": token})
-            with opener.open(request, timeout=15) as response:
-                return json.load(response)
+            try:
+                with opener.open(request, timeout=15) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as exc:
+                raise AssertionError((action, exc.code, exc.read())) from exc
         yield post
     finally:
         proc.terminate()
@@ -38,10 +42,10 @@ with tempfile.TemporaryDirectory() as tmp:
     with zipfile.ZipFile("wex-server/target/portable/WEX-SP-windows-x64.zip") as package:
         package.extractall(root)
         with desk(app) as post:
-            assert Path(post("list")["directory"]) == app / "data"
+            assert Path(post("list")["directory"]).samefile(app / "data")
         (app / "config/data-dir.txt").write_text(str(data), encoding="utf-8")
         with desk(app) as post:
-            assert Path(post("list")["directory"]) == data
+            assert Path(post("list")["directory"]).samefile(data)
             assert post("sample")["submitted"] == 0
             post("create", "queue", "queue", source='{"plans":["layout"],"budget":4}')
             assert post("run", "queue", "queue")["completed"] == 3
