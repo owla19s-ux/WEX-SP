@@ -38,11 +38,17 @@ impl GraphTasks {
     }
 
     // A terminal slot can survive a crash between writing and moving it.
-    fn publish(&self, job: &Record) -> io::Result<()> {
+    fn publish(&self, job: &Record, notify: bool) -> io::Result<()> {
         let dest = self.path(&job.id);
         if dest.try_exists()? {
             return Err(invalid());
         }
+        if notify { self.write_notice(job)?; }
+        fs::rename(self.slot(), dest)?;
+        File::open(&self.root)?.sync_all()
+    }
+
+    fn write_notice(&self, job: &Record) -> io::Result<()> {
         // Persist the notice first. The receiver checks for the published
         // result under the same lock, including after an interrupted rename.
         let out = event_dir(&self.root, ".graph-outbox")?;
@@ -63,17 +69,21 @@ impl GraphTasks {
         fs::rename(tmp, out.join(&job.id))?;
         File::open(out)?.sync_all()?;
         File::open(&self.root)?.sync_all()?;
-        fs::rename(self.slot(), dest)?;
-        File::open(&self.root)?.sync_all()
+        Ok(())
     }
+
     fn claim(&self) -> io::Result<Option<Record>> {
-        let mut job = match self.load(self.slot())? {
+        let job = match self.load(self.slot())? {
             Some(job) => job,
             None => match self.next_case()? {
                 Some(case) => case,
                 None => return Ok(None),
             },
         };
+        self.start_or_finalize(job, true)
+    }
+
+    fn start_or_finalize(&self, mut job: Record, notify: bool) -> io::Result<Option<Record>> {
         match job.state {
             State::Queued => {
                 job.check_frame()?;
@@ -93,7 +103,7 @@ impl GraphTasks {
             State::Completed(_) | State::Failed(_) => (),
             State::Pending => return Err(invalid()),
         }
-        self.publish(&job)?;
+        self.publish(&job, notify)?;
         Ok(None)
     }
 }
@@ -138,45 +148,10 @@ pub fn run_mode(dir: &str, ms: u64, on_ready: Option<fn(&Path) -> io::Result<()>
     }
     loop {
         if let Some(mut job) = next.take() {
-            let snapshot = job.snapshot.clone();
-            let mut error = None;
-            let saved = job.checkpoint.take();
-            let mut history = job.edits.clone();
-            let result = run_job(&snapshot, saved, &mut history, |round, values, report, changes, memory| {
-                let total = report.rounds;
-                if error.is_some() {
-                    return;
-                }
-                if ms > 0 {
-                    error = tasks.boundary(&job.id, round, report, values, ms, changes, memory).err();
-                } else if round == 1 || round % 100 == 0 {
-                    job.state = State::Running {
-                        round,
-                        total,
-                        revision: job.edits.last().map_or(0, |e| e.revision),
-                        mode: Mode::Batch,
-                    };
-                    let frame = graph::Checkpoint {
-                        round, values: values.to_vec(), report: report.clone(),
-                    };
-                    error = job.save_frame(frame, memory)
-                        .and_then(|_| tasks.guard())
-                        .and_then(|_guard| tasks.write_to(&job, tasks.slot()))
-                        .err();
-                }
-            });
-            if let Some(e) = error {
-                return Err(e);
-            }
-            job.edits = history;
-            job.checkpoint = None;
-            job.state = match result {
-                Ok(report) => State::Completed(report),
-                Err(_) => State::Failed("invalid_graph_spec".into()),
-            };
+            compute(&tasks, &mut job, ms)?;
             let _guard = tasks.guard()?;
             tasks.write_to(&job, tasks.slot())?;
-            tasks.publish(&job)?;
+            tasks.publish(&job, true)?;
             // Already holding the directory guard. Drain admitted work without
             // the idle polling delay between short experiments.
             if tasks.batch_active()? {
@@ -187,6 +162,102 @@ pub fn run_mode(dir: &str, ms: u64, on_ready: Option<fn(&Path) -> io::Result<()>
         thread::sleep(Duration::from_millis(100));
         let _guard = tasks.guard()?;
         next = tasks.claim()?;
+    }
+}
+
+fn compute(tasks: &GraphTasks, job: &mut Record, ms: u64) -> io::Result<()> {
+    let snapshot = job.snapshot.clone();
+    let mut error = None;
+    let saved = job.checkpoint.take();
+    let mut history = job.edits.clone();
+    let result = run_job(&snapshot, saved, &mut history, |round, values, report, changes, memory| {
+        let total = report.rounds;
+        if error.is_some() {
+            return;
+        }
+        if ms > 0 {
+            error = tasks.boundary(&job.id, round, report, values, ms, changes, memory).err();
+        } else if round == 1 || round % 100 == 0 {
+            job.state = State::Running {
+                round,
+                total,
+                revision: job.edits.last().map_or(0, |e| e.revision),
+                mode: Mode::Batch,
+            };
+            let frame = graph::Checkpoint {
+                round, values: values.to_vec(), report: report.clone(),
+            };
+            error = job.save_frame(frame, memory)
+                .and_then(|_| tasks.guard())
+                .and_then(|_guard| tasks.write_to(job, tasks.slot()))
+                .err();
+        }
+    });
+    if let Some(e) = error {
+        return Err(e);
+    }
+    job.edits = history;
+    job.checkpoint = None;
+    job.state = match result {
+        Ok(report) => State::Completed(report),
+        Err(_) => State::Failed("invalid_graph_spec".into()),
+    };
+    Ok(())
+}
+
+// Foreground execution is restricted to an offline research directory.
+// Hold both existing leases across the whole plan, never the directory guard.
+pub(super) struct LocalEngine<'a> {
+    tasks: &'a GraphTasks,
+    _store: Store,
+    _lease: File,
+}
+
+impl<'a> LocalEngine<'a> {
+    pub(super) fn open(tasks: &'a GraphTasks) -> io::Result<Self> {
+        let store = Store::open(&tasks.root)?;
+        let _guard = tasks.guard()?;
+        let lease = tasks.lease()?.ok_or_else(|| io::Error::other("engine already running"))?;
+        for name in [".graph-outbox", ".graph-received"] {
+            match fs::symlink_metadata(tasks.root.join(name)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => return Err(io::Error::other("local execution requires a dedicated offline directory")),
+            }
+        }
+        Ok(Self { tasks, _store: store, _lease: lease })
+    }
+
+    pub(super) fn drain(&self, id: &str) -> io::Result<()> {
+        let tasks = self.tasks;
+        let entries = tasks.local_entries(id)?;
+        for (case, snapshot) in entries {
+            let next = {
+                let _guard = tasks.guard()?;
+                if tasks.published_case(&case, &snapshot)? { continue; }
+                let job = match tasks.load(tasks.slot())? {
+                    Some(r) if r.id == case && r.snapshot == snapshot => r,
+                    Some(_) => return Err(io::Error::other("unexpected local slot identity")),
+                    None => Record {
+                        id: case, engine: engine_for(&snapshot).into(), snapshot,
+                        state: State::Queued, checkpoint: None, edits: Vec::new(),
+                    },
+                };
+                tasks.start_or_finalize(job, false)?
+            };
+            if let Some(mut job) = next {
+                compute(tasks, &mut job, 0)?;
+                let _guard = tasks.guard()?;
+                tasks.write_to(&job, tasks.slot())?;
+                tasks.publish(&job, false)?;
+            }
+        }
+        // Revalidate the full prefix before using the normal archive path.
+        let _guard = tasks.guard()?;
+        if tasks.slot().try_exists()? || tasks.next_case()?.is_some() {
+            return Err(io::Error::other("incomplete local batch"));
+        }
+        Ok(())
     }
 }
 

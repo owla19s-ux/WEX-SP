@@ -1,4 +1,5 @@
 """Linux process tests for durable sequential batches. No network required."""
+import fcntl
 import json
 from pathlib import Path
 import subprocess
@@ -218,7 +219,67 @@ def sweep(restart):
         return summary,results
 
 
-assert sweep(False) == sweep(True)
+reference = sweep(False)
+assert reference == sweep(True)
+
+with tempfile.TemporaryDirectory(prefix="local run ") as folder:
+    root = Path(folder)
+    spec = json.loads((Path(__file__).resolve().parents[2] / "docs/research/sweep65.json").read_bytes())
+    call("research-create", "demo", body=spec)
+    call("research-local","demo","1099511627776",fail=True)
+    assert call("research-status","demo")["submitted"] == 0
+    start = time.monotonic()
+    with (root/".graph-engine.lock").open("r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        call("research-local","demo",fail=True)
+        assert not (root/".graph-batch.json").exists()
+    first = call("research-local-step","demo","1")
+    assert first["submitted"] == first["completed"] == 64 and not first["finished"]
+    window = call("research-window","demo","63")
+    assert window["start"] == 0 and window["batch"]["finished"] and window["count"] == 64
+    assert call("research-window","demo","64")["batch"] is None
+    call("research-window","demo","65",fail=True)
+    assert not (root/".graph-batch.json").exists()
+    call("research-local","demo","1099511627776",fail=True)
+    assert call("research-status","demo") == first
+    summary = call("research-local","demo","1")
+    elapsed = time.monotonic()-start
+    assert summary == reference[0] == call("research-local","demo")
+    assert [call("graph-result",f"demo-{i//64*64}-{i%64+1:02}") for i in range(65)] == reference[1]
+    earlier = root/"graph-v1-demo-0-01.json"
+    saved_record = earlier.read_bytes()
+    earlier.write_text("damaged")
+    assert call("research-window","demo","64")["batch"]["cases"][0]["id"] == "demo-64-01"
+    call("research-window","demo","0",fail=True)
+    call("research-status","demo",fail=True)
+    earlier.write_bytes(saved_record)
+    usage = call("research-space")
+    assert call("research-verify","demo","check")["verified"] == 65
+    assert usage["notice_files"] == 0 and not (root/".graph-outbox").exists()
+    print(f"PASS local 64+1, replay, restart, parity seconds={elapsed:.4f} usage={usage}",flush=True)
+    (root/".graph-received").mkdir()
+    call("research-local","demo",fail=True)
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    call("research-create","demo",body=dict(spec,amounts=[1],seeds=2))
+    call("research-step","demo")
+    active = root/".graph-batch.json"
+    slot = root/".graph-slot.json"
+    snapshot = json.loads(active.read_bytes())["snapshots"][0]
+    job = dict(id="unrelated",snapshot=snapshot,engine="input-graph/0.1.0",
+               state={"Running":dict(round=0,total=40)})
+    slot.write_text(json.dumps(job))
+    call("research-local","demo",fail=True)
+    assert json.loads(slot.read_bytes()) == job
+    job["id"] = "demo-0-01"
+    slot.write_text(json.dumps(job))
+    recovered = call("research-local","demo")
+    assert recovered["finished"] and recovered["interrupted"] == recovered["completed"] == 1
+    assert not active.exists() and not slot.exists()
+    assert call("research-local","demo") == recovered
+    print("PASS local interrupted slot finalized once and unrelated slot rejected")
+
 
 
 def export_rows(*filters):
@@ -264,6 +325,7 @@ with tempfile.TemporaryDirectory() as folder:
                                          input=json.dumps(body).encode(),timeout=5)
         return [json.loads(line) for line in output.splitlines()]
 
+    call("research-local","grid",fail=True)
     before = {p.name:p.read_bytes() for p in root.iterdir() if p.is_file()}
     assert select(query) == rows[2:]
     condition = query["all"][0]
@@ -331,7 +393,6 @@ with tempfile.TemporaryDirectory() as folder:
     state = root / ".research-verify-full.json"
     call(*verify, "0", fail=True)
     call(*verify, "1")
-    import fcntl
     with (root / ".research-verify-full.lock").open("r+") as lease:
         fcntl.flock(lease, fcntl.LOCK_EX)
         call(*verify,fail=True)

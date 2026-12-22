@@ -11,16 +11,8 @@ run=$(mktemp -d)
 printf 'Runtime directory: %s\n' "$run"
 runtime() { "$WEX_RUNTIME" "$run" "$@"; }
 runtime research-create grid < docs/research/grid.json
-"$WEX_RUNTIME" "$run" graph-engine &
-worker=$!
-stop_worker() {
-    kill "$worker" 2>/dev/null || true
-    wait "$worker" 2>/dev/null || true
-}
-trap stop_worker EXIT
-timeout 30s "$WEX_RUNTIME" "$run" research-run grid 1
-stop_worker
-trap - EXIT
+timeout 30s "$WEX_RUNTIME" "$run" research-local grid 1
+runtime research-window grid 3
 runtime research-select grid < docs/research/select.json > "$run/candidates.jsonl"
 test "$(wc -l < "$run/candidates.jsonl")" -eq 2
 runtime research-replay grid < "$run/candidates.jsonl"

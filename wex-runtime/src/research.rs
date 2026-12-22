@@ -138,6 +138,22 @@ fn open_plan(tasks: &GraphTasks, id: &str, create: bool) -> io::Result<Plan> {
     }
 }
 
+// A bounded lookup for monitoring. Never infer global completion from one batch.
+pub(crate) fn window(dir: &str, id: &str, raw: &str) -> io::Result<()> {
+    let source = Results::open(dir, id)?;
+    let index = raw.parse::<u64>().ok().filter(|n| *n < source.total)
+        .ok_or_else(|| io::Error::other("expected a zero-based index inside the plan"))?;
+    let start = index - index % source.plan.batch_size;
+    let len = source.plan.batch_size.min(source.total - start);
+    let body = source.plan.body(start, len)?;
+    let batch_id = format!("{id}-{start}");
+    let status = batch::reconcile(&source.tasks, &batch_id, Some(&body), false)?;
+    writeln!(io::stdout().lock(), "{}", json!({
+        "id": id, "total": source.total, "start": start, "count": len,
+        "batch_id": batch_id, "batch": status
+    }))
+}
+
 pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor: Option<&str>) -> io::Result<()> {
     check_id(id)?;
     let floor = floor.map(space::parse_mib).transpose()?;
@@ -151,6 +167,9 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor
     let selection = if op == "research-select" {
         Some(Selection::read(&plan.base)?)
     } else { None };
+    let local = if matches!(op, "research-local" | "research-local-step") {
+        Some(engine::LocalEngine::open(&tasks)?)
+    } else { None };
     let run = op == "research-run";
     let mut start = 0;
     let mut submitted = 0;
@@ -159,7 +178,7 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor
         let len = plan.batch_size.min(total - start);
         let body = plan.body(start, len)?;
         let batch_id = format!("{id}-{start}");
-        let submit = run || op == "research-step";
+        let submit = local.is_some() || run || op == "research-step";
         // Only new work needs a space check. Never block reconciliation of an
         // already admitted batch, even if the free space has fallen since.
         let mut status = batch::reconcile(&tasks, &batch_id, Some(&body), submit && floor.is_none())?;
@@ -173,6 +192,17 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor
             return Err(io::Error::other("export requires all batches to finish"));
         }
         if status.is_null() { break; }
+        let mut drained = false;
+        if let Some(engine) = &local {
+            if status["finished"] != true {
+                engine.drain(&batch_id)?;
+                status = batch::reconcile(&tasks, &batch_id, Some(&body), false)?;
+                if status["finished"] != true {
+                    return Err(io::Error::other("local batch did not archive"));
+                }
+                drained = true;
+            }
+        }
         submitted = start + len;
         let done = status["finished"] == true;
         if run && !done {
@@ -203,6 +233,7 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor
         }
         if !done { break; }
         start = submitted;
+        if drained && op == "research-local-step" { break; }
     }
     if export { return Ok(()); }
     println!("{}", json!({"id": id, "total": total, "submitted": submitted,

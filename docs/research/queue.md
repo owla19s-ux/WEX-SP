@@ -1,5 +1,32 @@
 # Linux 离线实验队列
 
+## 个人电脑前台运行
+
+在 [Linux 离线包](#个人电脑离线包) 根目录执行。使用独立、受信任的本地目录。以下四项样例无需另开终端或后台引擎。
+
+```sh
+bin="$PWD/wex-runtime"
+run="$(mktemp -d "$HOME/wex-grid.XXXXXXXX")"
+echo "$run"
+"$bin" "$run" research-create grid < docs/research/grid.json
+"$bin" "$run" research-local-step grid 128
+"$bin" "$run" research-window grid 3
+"$bin" "$run" research-local grid 128
+"$bin" "$run" research-status grid
+"$bin" "$run" research-verify grid full
+"$bin" "$run" research-space
+```
+
+research-local-step 执行首个未归档批次后退出，样例第一批为三项。research-local 继续运行直到全部批次归档。可选的 128 表示保留 128 MiB 余量，规则见下文。前台命令持有引擎和任务存储锁，沿用原有快照、检查点与结果格式。每批顺序处理，归档前重新核对全部结果。
+
+要在批次边界安全停下，使用 research-local-step。前台运行中 Ctrl+C 会同时停止计算。重启用原目录和 ID 再执行 research-local。已发布的结果不会重跑，运行中被中断的任务会标为 interrupted，检查点续算仍需另用新 ID。先查汇总里的 failed 和 interrupted。finished 只表示全部批次已归档。
+
+前台模式不写管理服务通知。请勿与管理服务或独立 graph-engine 混用目录。已有 .graph-outbox 或 .graph-received 的目录会被拒绝，请继续用原有双进程方式。若需用 graph-recover 续算，先结束前台批次，随后按下文启动独立引擎，之后该目录沿用双进程方式。不要删除通知目录。
+
+research-window 按从零开始的全局序号定位单个批次。示例中的 3 指向第 4 项，首次查询时尚未提交，batch 为 null。该命令只读，最多核对一批的 64 项。它不检查其他批次，也不能证明全局完成。需要完整核对时运行 research-status。
+
+## 独立引擎与双进程运行
+
 从仓库根目录运行。需 Rust 1.89 或更新版本，依赖事先缓存。为每个实验使用独立、受信任的本地目录。先跑合成样例。
 
 ```sh
@@ -104,7 +131,7 @@ research-compare 按全局序号配对，允许不同批次大小。两边项数
 
 ## 一条命令做离线自检
 
-在 Linux 仓库根目录执行 `bash docs/research/check-offline.sh`。需要 Bash、GNU timeout、Rust 1.89 以上及已缓存的依赖。脚本默认离线构建，也可将 WEX_RUNTIME 指向此次构建的可执行文件。仅在新临时目录运行四个合成方案，排队运行限时 30 秒，随后停止脚本启动的引擎，筛出两项并检查回放和断点恢复。目录路径会打印出来，脚本不会清理数据。
+在 Linux 仓库根目录执行 `bash docs/research/check-offline.sh`。需要 Bash、GNU timeout、Rust 1.89 以上及已缓存的依赖。脚本默认离线构建，也可将 WEX_RUNTIME 指向此次构建的可执行文件。仅在新临时目录运行四个合成方案，前台运行限时 30 秒，筛出两项并检查回放和断点恢复。目录路径会打印出来，脚本不会清理数据。
 
 ## 按清单恢复复验
 
@@ -148,4 +175,4 @@ bash check.sh
 
 统计包括目录内其他实验、临时文件及导出，不遍历其他子目录，不跟随符号链接，不含目录自身及文件系统元数据。硬链接按文件名分别计入。运行中查询是近似快照，通知移动时可能漏计，建议停机后再测量。
 
-research-run 和 research-step 末尾可加正整数，单位 MiB。示例希望留出 1024 MiB。每次新提交前检查可用空间，另为每项结果以及批次清单、引擎槽和临时写入各预留 4 MiB 的估算额度。64 项批次在示例中需要至少 1292 MiB。余量不足或读取失败会停止新提交，释放空间后重复原命令。已提交批次照常运行，已完成记录仍能查询。省略参数时沿用原有行为。该检查只在本次命令中有效，不锁定空间，不覆盖并发写入、配额、inode 耗尽或后续导出。请为其他写入留出余量。工具不会自动删除实验数据。
+research-local、research-local-step、research-run 和 research-step 末尾可加正整数，单位 MiB。示例希望留出 1024 MiB。每次新提交前检查可用空间，另为每项结果以及批次清单、引擎槽和临时写入各预留 4 MiB 的估算额度。64 项批次在示例中需要至少 1292 MiB。余量不足或读取失败会停止新提交，释放空间后重复原命令。已提交批次照常运行，已完成记录仍能查询。省略参数时沿用原有行为。该检查只在本次命令中有效，不锁定空间，不覆盖并发写入、配额、inode 耗尽或后续导出。请为其他写入留出余量。工具不会自动删除实验数据。

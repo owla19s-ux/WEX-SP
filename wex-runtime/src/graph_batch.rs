@@ -53,7 +53,16 @@ impl GraphTasks {
         }
     }
 
-    fn published_case(&self, id: &str, snapshot: &str) -> io::Result<bool> {
+    // The caller holds the engine lease and has reconciled the requested plan.
+    pub(super) fn local_entries(&self, id: &str) -> io::Result<Vec<(String, String)>> {
+        let _guard = self.guard()?;
+        let batch = Batch::load(&self.batch_path())?.filter(|b| b.id == id)
+            .ok_or_else(|| io::Error::other("local batch identity changed"))?;
+        Ok(batch.snapshots.into_iter().enumerate()
+            .map(|(n, snapshot)| (format!("{id}-{:02}", n + 1), snapshot)).collect())
+    }
+
+    pub(super) fn published_case(&self, id: &str, snapshot: &str) -> io::Result<bool> {
         let Some(record) = self.load_raw(self.path(id))? else { return Ok(false) };
         if record.id != id || record.snapshot != snapshot ||
             !matches!(record.state, State::Completed(_) | State::Failed(_)) {
