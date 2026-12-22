@@ -23,6 +23,13 @@ def call(*args, body=None, fail=False):
         return json.loads(proc.stdout)
 
 
+def with_progress(*args, body=None):
+    proc = subprocess.run([binary,root,*args,"--progress"],capture_output=True,timeout=10,
+                          input=json.dumps(body).encode() if body is not None else b"")
+    assert proc.returncode == 0, (args,proc.stderr)
+    return json.loads(proc.stdout), [json.loads(line) for line in proc.stderr.splitlines()]
+
+
 def status():
     return call("graph-batch-status", "scan")
 
@@ -255,6 +262,12 @@ with tempfile.TemporaryDirectory(prefix="local run ") as folder:
     earlier.write_bytes(saved_record)
     usage = call("research-space")
     assert call("research-verify","demo","check")["verified"] == 65
+    grouped, checkpoints = with_progress("research-verify","demo","grouped","--checkpoint-every","16")
+    assert grouped["verified"] == grouped["replayed_now"] == 65
+    assert [event["scanned"] for event in checkpoints] == [16,32,48,64,65]
+    assert checkpoints[-1] == grouped
+    assert with_progress("research-verify","demo","grouped")[1] == []
+    print("PASS 65 verified, 5 durable checkpoints at interval 16, no writes on finished restart")
     assert usage["notice_files"] == 0 and not (root/".graph-outbox").exists()
     print(f"PASS local 64+1, replay, restart, parity seconds={elapsed:.4f} usage={usage}",flush=True)
     (root/".graph-received").mkdir()
@@ -281,6 +294,26 @@ with tempfile.TemporaryDirectory() as folder:
     print("PASS local interrupted slot finalized once and unrelated slot rejected")
 
 
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    call("research-create","small",body=dict(spec,amounts=[1],seeds=7,batch_size=2))
+    for args in [("--batches","0"),("--batches","2","--batches","3"),
+                 ("--batches",),("--progress","--progress"),("--checkpoint-every","2")]:
+        call("research-local","small",*args,fail=True)
+    assert call("research-status","small")["submitted"] == 0
+    # An already admitted batch counts, archived batches from previous calls do not.
+    call("research-step","small")
+    first, events = with_progress("research-local","small","1","--batches","2")
+    assert [e["completed"] for e in events] == [2,4]
+    assert first == call("research-status","small") and not first["finished"]
+    assert call("research-window","small","4")["batch"] is None
+    second, events = with_progress("research-local","small","--batches","1")
+    assert second["completed"] == 6 and [e["batch_id"] for e in events] == ["small-4"]
+    done, events = with_progress("research-local","small","--batches","3")
+    assert done["finished"] and done["completed"] == 7 and events[0]["finished"]
+    assert with_progress("research-local","small") == (done, [])
+    print("PASS bounded local run, cumulative progress, exact batch stop and restart")
 
 def export_rows(*filters):
     data = subprocess.check_output([binary, root, "research-export", "grid", *filters], timeout=5)
@@ -418,6 +451,30 @@ with tempfile.TemporaryDirectory() as folder:
     call(*selected, body=dict(query,max_clipped=1), fail=True)
     final = call(*selected, body=query)
     assert final["finished"] and final["verified"] == len(candidates) and final["replayed_now"] == 1
+    grouped = ("research-verify","grid","grouped")
+    for args in [("--checkpoint-every","0"),("--checkpoint-every","65"),("--batches","1"),
+                 ("--checkpoint-every","2","--checkpoint-every","3")]:
+        call(*grouped,*args,fail=True)
+    call("research-verify-status","grid","grouped","--progress",fail=True)
+    limited, events = with_progress(*grouped,"3","--checkpoint-every","2")
+    assert [e["scanned"] for e in events] == [2,3] and limited["verified"] == 3
+    obstacle = root/".research-verify-grouped.tmp"
+    obstacle.mkdir()
+    call(*grouped,"--checkpoint-every","64",fail=True)
+    obstacle.rmdir()
+    assert call("research-verify-status","grid","grouped")["scanned"] == 3
+    assert call(*grouped)["replayed_now"] == 1
+    chosen, events = with_progress("research-verify-selected","grid","chosen",
+                                   "--checkpoint-every","2",body=query)
+    assert [e["verified"] for e in events] == [0,2] and chosen["finished"]
+    # A scan must not advance the checkpoint across a missing batch.
+    last = root/"graph-batch-grid-3.json"
+    last.rename(root/"held")
+    call("research-verify","grid","retry","--checkpoint-every","2",fail=True)
+    assert call("research-verify-status","grid","retry")["scanned"] == 2
+    (root/"held").rename(last)
+    assert call("research-verify","grid","retry","--checkpoint-every","2")["replayed_now"] == 2
+    print("PASS grouped saves, selection, final partial group, write failure and missing batch recovery")
     assert all((root / name).read_bytes() == data for name,data in before.items())
     print("PASS resumable full and selected verification, corrupt checkpoint, failed write and retry")
     # Keep the aggregate statistics unchanged while altering the original trace.

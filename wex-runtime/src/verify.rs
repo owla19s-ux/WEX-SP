@@ -86,9 +86,11 @@ impl Progress {
 }
 
 pub(crate) fn command(dir: &str, op: &str, id: &str, session: &str,
-                      limit: Option<&String>) -> io::Result<()> {
+                      args: &[String]) -> io::Result<()> {
     check_id(session)?;
-    let limit = match limit {
+    let options = Options::parse(op, args)?;
+    let every = options.checkpoint_every.unwrap_or(1);
+    let limit = match options.positional {
         Some(raw) => raw.parse::<u64>().ok().filter(|n| *n > 0)
             .ok_or_else(|| io::Error::other("expected positive scan limit"))?,
         None => u64::MAX,
@@ -138,6 +140,7 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, session: &str,
     }
     let end = source.total.min(p.scanned.saturating_add(limit));
     let mut now = 0u64;
+    let mut saved = p.scanned;
     for index in p.scanned..end {
         let mut record = source.completed(index)?;
         let next = digest(p.prefix, &record)?;
@@ -155,7 +158,15 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, session: &str,
         }
         p.prefix = next;
         p.scanned += 1;
-        p.publish(&root, &path, session)?;
+        // Count scanned rows, including non-matches. A bounded invocation
+        // always commits its final partial group before reporting success.
+        if p.scanned - saved == every || p.scanned == end {
+            p.publish(&root, &path, session)?;
+            saved = p.scanned;
+            if options.progress {
+                writeln!(io::stderr().lock(), "{}", p.summary(id, session, source.total, now))?;
+            }
+        }
     }
     writeln!(io::stdout().lock(), "{}", p.summary(id, session, source.total, now))
 }

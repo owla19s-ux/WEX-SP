@@ -154,9 +154,50 @@ pub(crate) fn window(dir: &str, id: &str, raw: &str) -> io::Result<()> {
     }))
 }
 
-pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor: Option<&str>) -> io::Result<()> {
+#[derive(Default)]
+struct Options<'a> {
+    positional: Option<&'a str>,
+    batches: Option<u64>,
+    checkpoint_every: Option<u64>,
+    progress: bool,
+}
+
+impl<'a> Options<'a> {
+    fn parse(op: &str, args: &'a [String]) -> io::Result<Self> {
+        let local = matches!(op, "research-local" | "research-local-step");
+        let verify = matches!(op, "research-verify" | "research-verify-selected");
+        let mut options = Self::default();
+        let mut iter = args.iter().map(String::as_str).peekable();
+        if local || verify || matches!(op, "research-export" | "research-run" | "research-step") {
+            options.positional = iter.next_if(|arg| !arg.starts_with("--"));
+        }
+        while let Some(flag) = iter.next() {
+            match flag {
+                "--progress" if (local || verify) && !options.progress => options.progress = true,
+                "--batches" if op == "research-local" && options.batches.is_none() => {
+                    options.batches = Some(iter.next().and_then(|s| s.parse::<u64>().ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| io::Error::other("expected positive batch count"))?);
+                }
+                "--checkpoint-every" if verify && options.checkpoint_every.is_none() => {
+                    options.checkpoint_every = Some(iter.next().and_then(|s| s.parse::<u64>().ok())
+                        .filter(|n| (1..=64).contains(n))
+                        .ok_or_else(|| io::Error::other("expected checkpoint interval 1 to 64"))?);
+                }
+                _ => return Err(io::Error::other(format!("unexpected or repeated argument: {flag}"))),
+            }
+        }
+        Ok(options)
+    }
+}
+
+pub(crate) fn command(dir: &str, op: &str, id: &str, args: &[String]) -> io::Result<()> {
     check_id(id)?;
-    let floor = floor.map(space::parse_mib).transpose()?;
+    let options = Options::parse(op, args)?;
+    let (filter, floor) = match op {
+        "research-export" => (options.positional, None),
+        _ => (None, options.positional.map(space::parse_mib).transpose()?),
+    };
     let export = matches!(op, "research-export" | "research-select");
     if !matches!(filter, None | Some("completed" | "failed" | "interrupted")) {
         return Err(io::Error::other("expected completed, failed or interrupted"));
@@ -171,6 +212,10 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor
         Some(engine::LocalEngine::open(&tasks)?)
     } else { None };
     let run = op == "research-run";
+    let max_batches = if op == "research-local-step" { 1 } else {
+        options.batches.unwrap_or(u64::MAX)
+    };
+    let mut drained_now = 0u64;
     let mut start = 0;
     let mut submitted = 0;
     let (mut completed, mut failed, mut interrupted) = (0u64, 0u64, 0u64);
@@ -233,7 +278,17 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, filter: Option<&str>, floor
         }
         if !done { break; }
         start = submitted;
-        if drained && op == "research-local-step" { break; }
+        if drained {
+            drained_now += 1;
+            if options.progress {
+                writeln!(io::stderr().lock(), "{}", json!({
+                    "id":id, "batch_id":batch_id, "batches_now":drained_now,
+                    "total":total, "submitted":submitted, "completed":completed,
+                    "failed":failed, "interrupted":interrupted, "finished":start == total
+                }))?;
+            }
+            if drained_now == max_batches { break; }
+        }
     }
     if export { return Ok(()); }
     println!("{}", json!({"id": id, "total": total, "submitted": submitted,

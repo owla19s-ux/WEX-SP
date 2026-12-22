@@ -11,14 +11,14 @@ run=$(mktemp -d)
 printf 'Runtime directory: %s\n' "$run"
 runtime() { "$WEX_RUNTIME" "$run" "$@"; }
 runtime research-create grid < docs/research/grid.json
-timeout 30s "$WEX_RUNTIME" "$run" research-local grid 1
+timeout 30s "$WEX_RUNTIME" "$run" research-local grid 1 --batches 2 --progress
 runtime research-window grid 3
 runtime research-select grid < docs/research/select.json > "$run/candidates.jsonl"
 test "$(wc -l < "$run/candidates.jsonl")" -eq 2
 runtime research-replay grid < "$run/candidates.jsonl"
 runtime research-verify grid full 1
 runtime research-verify-status grid full
-runtime research-verify grid full
+runtime research-verify grid full --checkpoint-every 2 --progress
 runtime research-verify-selected grid subset < docs/research/select.json
 runtime research-space
 printf 'PASS offline four-case check\n'
