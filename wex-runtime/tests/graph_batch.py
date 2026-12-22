@@ -690,3 +690,51 @@ with tempfile.TemporaryDirectory() as folder:
     call("research-verify","layout","check",fail=True)
     call("research-export","layout",fail=True)
     print("PASS bounded two-directory pool, deterministic layout order and archived identity checks")
+
+# Use the packaged loopback handler with the freshly built Rust CLI.
+from urllib.request import Request, build_opener, ProxyHandler
+from urllib.error import HTTPError
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    package = root/"offline"
+    work = root/"work"
+    work.mkdir()
+    env = dict(os.environ,WEX_RUNTIME=str(Path(binary).resolve()))
+    subprocess.run(["bash",examples/"package-offline.sh",package],check=True,env=env,timeout=10)
+    env.pop("WEX_RUNTIME")
+    desk = subprocess.Popen([sys.executable,"-I",package/"docs/research/desk.py",work],
+                            stdout=subprocess.PIPE,text=True,env=env)
+    try:
+        import select
+        assert select.select([desk.stdout],[],[],5)[0]
+        url,token = desk.stdout.readline().strip().split("/#")
+        assert url.startswith("http://127.0.0.1:") and token
+        client = build_opener(ProxyHandler({}))
+        assert "实验工作台" in client.open(url+"/",timeout=5).read().decode()
+        def post(action, name="layout", kind="plan", origin=url, key=token, expected=200, **args):
+            data = json.dumps(dict(action=action,name=name,kind=kind,**args)).encode()
+            req = Request(url+"/api",data=data,headers={"Content-Type":"application/json",
+                           "Origin":origin,"X-Session":key})
+            try:
+                with client.open(req,timeout=10) as response:
+                    assert response.status == expected
+                    return json.load(response)
+            except HTTPError as exc:
+                assert exc.code == expected, (exc.code,exc.read())
+        post("sample",key="wrong",expected=403)
+        post("sample",origin="http://example.invalid",expected=403)
+        post("sample",name="../escape",expected=400)
+        assert not post("list")["items"]
+        assert post("sample")["submitted"] == 0
+        assert post("estimate")["cases"] == 4
+        post("run",batches=65,expected=400)
+        assert post("run")["completed"] == 3
+        assert post("status")["completed"] == 3
+        post("create","grid",source=json.dumps(grid))
+        post("create","pair","queue",source=json.dumps(dict(plans=["layout","grid"],budget=8)))
+        assert post("run","pair","queue",batches=3)["completed"] == 8
+        assert len(post("list")["items"]) == 3
+        print("PASS packaged loopback desk, session isolation, plan and queue controls")
+    finally:
+        desk.terminate()
+        desk.wait(timeout=5)

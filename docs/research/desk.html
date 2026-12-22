@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WEX-SP · 实验工作台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#182f32;background:#f4f6f5;font:14px/1.6 system-ui,"Noto Sans CJK SC",sans-serif}
+button,input,select{font:inherit;color:inherit;border:1px solid #d4ddda;border-radius:7px;background:white;padding:9px 14px}button{cursor:pointer;font-weight:550}button:hover{border-color:#258579}button:disabled{opacity:.46;cursor:default}
+header{background:#112f33;color:white}header>div,main{width:min(1190px,94%);margin:auto}header>div,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header>div{height:68px}header b{letter-spacing:2px;font-size:19px}header span{color:#aad9cb}header small{font-size:14px;margin-left:20px}
+main{padding:30px 0}h1,h2,p{margin:0}h1{font-size:25px}h2{font-size:16px}p,small,label{color:#637675}header small{color:#dce9e8}#dir{font:13px ui-monospace,monospace;margin-top:8px;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:260px minmax(0,1fr);gap:22px;margin-top:24px}
+article,aside,dialog{background:white;border:1px solid #dce3e0;border-radius:12px;padding:23px}aside{padding:18px 14px;align-self:start}aside h2{padding:0 8px 14px}aside button{display:block;width:100%;border:0;text-align:left;margin:3px 0;overflow-wrap:anywhere}aside button.active{background:#def2ec;color:#106555}aside small{font-size:12px;margin-right:12px}section{display:grid;gap:16px;min-width:0}.primary{background:#116b5d;color:white;border-color:#116b5d}.pill{font-size:12px;color:#116b5d;background:#e4f4ed;border-radius:30px;padding:4px 12px}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:24px 0 16px}.metrics b{font:600 26px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}.track{height:9px;background:#e6edeb;border-radius:8px;overflow:hidden;margin:10px 0}.track div{background:#168475;height:100%}
+table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}td,th{padding:11px 9px;border-bottom:1px solid #edf1ef}th{color:#617370;font-weight:500;background:#f6f9f8}td:first-child,th:first-child{text-align:left}.scroll{overflow:auto;margin-top:16px}
+label{display:grid;gap:5px;font-size:13px}input,select{color:#182f32;min-width:0}input[type=number]{width:128px}input:invalid{border-color:#be693d}dialog input:invalid{border-color:#d4ddda}.controls{display:flex;align-items:end;flex-wrap:wrap;gap:15px;margin:16px 0}#note{margin-top:16px;padding:11px 16px;background:#e7efed;border-radius:8px;overflow-wrap:anywhere}#note.error{color:#973d1e;background:#ffede3}#empty{text-align:center;padding:60px 15px}#empty p{margin:14px 0 24px}dialog{width:min(420px,92%);color:inherit}dialog::backdrop{background:#112f3377}dialog label{margin:14px 0}#title{overflow-wrap:anywhere}#items{max-height:60vh;overflow:auto}[hidden]{display:none!important}
+@media(max-width:760px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}article{padding:16px}header small{display:none}#items{max-height:160px}}
+</style>
+<header><div><div><b>WEX-SP</b><small>实验工作台</small></div><span>●　仅本机访问</span></div></header>
+<main><div class="line"><div><h1>运行管理</h1><p id="dir"></p></div><div class="line"><button id="refresh">刷新</button><button class="primary" id="add">＋ 导入清单</button></div></div>
+<div id="note" role="status">正在读取运行目录…</div>
+<div class="grid"><aside><h2>计划与队列</h2><div id="items"></div></aside>
+<section><article id="empty"><h2>从一份清单开始</h2><p>导入已有 JSON，或创建四项布局样例。创建后由你决定何时运行。</p><button id="sample" class="primary">创建布局样例</button></article>
+<article id="overview" hidden><div class="line"><h2 id="title"></h2><span id="state" class="pill"></span></div>
+<div class="metrics" id="stats"></div><div class="track"><div id="bar"></div></div><div class="line"><p>已结束任务进度</p><b id="percent"></b></div>
+<div class="scroll"><table><thead><tr><th>计划</th><th>总数</th><th>已完成</th><th>失败</th><th>中断</th></tr></thead><tbody id="rows"></tbody></table></div></article>
+<article id="controls" hidden><div class="line"><h2>分批执行</h2><button id="estimate">查看资源预算</button></div>
+<div id="budget" hidden></div><div class="controls"><label>本次最多运行（批）<input id="batches" type="number" value="1" min="1" max="64"></label><label>磁盘余量（MiB）<input id="floor" type="number" value="128" min="1" max="1048576"></label><button id="run" class="primary">开始运行</button></div>
+<p>计划按序运行，到达批数上限后自动停止。关闭页面不会取消已提交的计算。</p></article></section></div></main>
+<dialog id="dialog"><form id="form"><h2>导入清单</h2><label>类型<select id="kind"><option value="plan">实验计划</option><option value="queue">多计划队列</option></select></label><label>名称<input id="name" pattern="[a-z0-9_\-]{1,40}" required placeholder="例如 grid"></label><label>JSON 文件<input id="file" type="file" accept=".json" required></label><div class="line"><button type="button" id="cancel">取消</button><button class="primary">导入</button></div></form></dialog>
+<script>
+const $=id=>document.getElementById(id),token=location.hash.slice(1)
+let selected=null,busy=false,finished=false,version=0
+const label=k=>k==='plan'?'计划':'队列'
+function note(text,error=false){$('note').textContent=text;$('note').className=error?'error':''}
+async function api(action,args={}){
+ const res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Session':token},body:JSON.stringify({action,...args})})
+ const value=await res.json();if(!res.ok)throw Error(value.error);return value
+}
+function el(tag,text){let n=document.createElement(tag);n.textContent=text;return n}
+function metrics(node,data){node.className='metrics';node.replaceChildren(...data.map(([key,value])=>{let d=el('div','');d.append(el('p',key),el('b',value));return d}))}
+function render(s,running=false){
+ const count=s.completed+s.interrupted+s.failed,pct=s.total?100*count/s.total:0
+ finished=s.finished||s.blocked||false
+ $('run').disabled=busy||finished
+ $('state').textContent=s.failed+s.interrupted?'需检查':s.finished?'已完成':running?'运行中':s.submitted||count?'未完成':'待运行'
+ $('percent').textContent=count+' / '+s.total+' · '+pct.toFixed(1)+'%'
+ $('bar').style.width=pct+'%'
+ metrics($('stats'),[['任务总数',s.total],['已完成',s.completed],['失败',s.failed],['中断',s.interrupted]])
+ $('rows').replaceChildren(...(s.plans||[s]).map(r=>{let tr=el('tr','');for(let v of [r.id,r.total,r.completed,r.failed,r.interrupted])tr.append(el('td',v));return tr}))
+ $('overview').hidden=$('controls').hidden=false
+}
+async function refresh(target=selected){
+ let seq=++version
+ const data=await api('list');if(seq!==version)return
+ $('dir').textContent=data.directory
+ selected=data.items.find(i=>i.name===target?.name&&i.kind===target?.kind)||data.items[0]
+ $('empty').hidden=!!selected;$('overview').hidden=$('controls').hidden=$('budget').hidden=true
+ $('items').replaceChildren(...data.items.map(i=>{let b=el('button',i.name);b.prepend(el('small',label(i.kind)));b.className=i===selected?'active':'';b.onclick=()=>guard(()=>refresh(i));return b}))
+ if(!selected){note('当前目录没有清单');return}
+ $('title').textContent=label(selected.kind)+'  /  '+selected.name
+ const s=await api('status',selected);if(seq!==version)return
+ render(s);note(s.failed+s.interrupted?'存在失败或中断项，请核对原始记录。':'已读取最新进度',!!(s.failed+s.interrupted))
+}
+function guard(fn){Promise.resolve().then(fn).catch(e=>note(e.message,true))}
+function lock(value){busy=value;for(const b of document.querySelectorAll('button,input,select'))b.disabled=value;$('run').disabled=value||finished}
+async function execute(action,target){
+ if(busy)return
+ lock(true);note('正在执行，请等待本次命令结束…')
+ let timer
+ try{
+  if(action==='run'){
+   $('state').textContent='运行中'
+   const seq=version;let reading=false
+   timer=setInterval(async()=>{if(reading)return;reading=true;try{const s=await api('status',target);if(busy&&seq===version)render(s,true)}catch{}finally{reading=false}},2500)
+  }
+  await api(action,target);clearInterval(timer);await refresh(target)
+ }catch(e){clearInterval(timer);try{await refresh()}catch{}throw e}
+ finally{lock(false)}
+}
+$('refresh').onclick=()=>guard(()=>refresh())
+$('sample').onclick=()=>guard(()=>execute('sample',{name:'layout',kind:'plan'}))
+$('add').onclick=()=>$('dialog').showModal()
+$('cancel').onclick=()=>$('dialog').close()
+$('form').onsubmit=e=>{e.preventDefault();guard(async()=>{
+ const f=$('file').files[0];if(f.size>262144){$('dialog').close();throw Error('清单不能超过 256 KiB')}
+ const source=await f.text();$('dialog').close();await execute('create',{kind:$('kind').value,name:$('name').value,source})
+})}
+$('estimate').onclick=()=>guard(async()=>{
+ const seq=version,s=await api('estimate',selected);if(seq!==version)return
+ const mib=n=>(n/1048576).toFixed(1)
+ metrics($('budget'),[['批次数',s.batches],['累计轮数',s.rounds],['规划 MiB',mib(s.disk_allowance_bytes+s.working_allowance_bytes)],['可用 GiB',(s.available_bytes/1073741824).toFixed(1)]])
+ $('budget').hidden=false;note('预算按整份清单计算，规划量采用保守额度。')
+})
+$('run').onclick=()=>guard(()=>{
+ for(const key of ['batches','floor'])if(!$(key).value||!$(key).reportValidity())throw Error('请检查批次数和磁盘余量')
+ return execute('run',{...selected,batches:+$('batches').value,floor:+$('floor').value})
+})
+guard(()=>refresh())
+</script></html>
