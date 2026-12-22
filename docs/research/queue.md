@@ -200,3 +200,32 @@ bash check.sh
 统计包括目录内其他实验、临时文件及导出，不遍历其他子目录，不跟随符号链接，不含目录自身及文件系统元数据。硬链接按文件名分别计入。运行中查询是近似快照，通知移动时可能漏计，建议停机后再测量。
 
 research-local、research-local-step、research-run 和 research-step 末尾可加正整数，单位 MiB。示例希望留出 1024 MiB。每次新提交前检查可用空间，另为每项结果以及批次清单、引擎槽和临时写入各预留 4 MiB 的估算额度。64 项批次在示例中需要至少 1292 MiB。余量不足或读取失败会停止新提交，释放空间后重复原命令。已提交批次照常运行，已完成记录仍能查询。省略参数时沿用原有行为。该检查只在本次命令中有效，不锁定空间，不覆盖并发写入、配额、inode 耗尽或后续导出。请为其他写入留出余量。工具不会自动删除实验数据。
+
+## 多清单队列
+
+在 Linux 离线包根目录运行以下示例。使用新的独立目录，不启动后台引擎。样例有两个计划、八项任务、六个批次。
+
+```sh
+bin="$PWD/wex-runtime"
+run="$(mktemp -d "$HOME/wex-queue.XXXXXXXX")"
+echo "$run"
+"$bin" "$run" research-create grid < docs/research/grid.json
+"$bin" "$run" research-create edges < docs/research/edges.json
+"$bin" "$run" research-queue-create demo < docs/research/queue.json
+"$bin" "$run" research-queue-run demo 128 --batches 3 --progress
+"$bin" "$run" research-queue-status demo
+"$bin" "$run" research-queue-run demo 128 --progress
+"$bin" "$run" research-verify edges check
+```
+
+queue.json 的 plans 按执行顺序列出同一目录中不同的清单 ID，budget 是全部计划合计的任务数上限。队列输入最多 256 KiB。建队和运行前检查所有清单、组合数、总预算及整数溢出。队列文件 .research-queue-demo.json 绑定原始清单内容及顺序。重复建队须完全一致。调整顺序请使用新队列 ID。相同计划 ID 复用已有结果，独立重复实验请换计划 ID 或目录。
+
+队列使用前台独占引擎，沿用 research-local 的磁盘余量检查。--batches 限制这次调用跨所有计划新处理的批次数，计划切换不重置额度。进度行按计划报告，batches_now 在切换计划时重新计数。示例前三批完成 grid 的四项和 edges 的第一项。重复运行可接续剩余三项。查询返回 plans 各自的进度和整体计数。筛选、导出、比对及复验仍按单独的计划 ID 执行。
+
+队列只保存定义，运行状态取自引擎记录。计划失败或中断时，在批次边界阻止继续提交，运行命令返回非零，查看 blocked 和每个计划的 failed、interrupted。已提交的一批仍按原有规则处理。显式续算会保留原失败记录，不会自动解除阻塞。核对原因后可用新计划 ID 重跑，或新建只包含剩余计划的队列。不要删除旧记录。磁盘不足时释放空间再执行原命令。请勿同时用其他命令向队列目录提交任务。
+
+## 固定节点下的连线组合
+
+edges-v1 将 base.edges 视为有序候选边，固定节点、方向、权重和观察点。每条候选边只有保留或移除两种情况。先验证完整候选图，拒绝重复边或无效节点。候选边数 E 为 1 至 63，组合数为 2 的 E 次方乘 amounts 长度，仍受清单和队列预算限制。组合数量增长很快，请从小样例开始。
+
+order 使用 mask-fastest。每个输入幅度下，掩码从 0 开始递增，最低位对应第一条边。样例依次为无边、仅第一条、仅第二条、两条都在。按全局序号生成当前图。现有引擎的单批共享同一模板，因此这个版本要求 batch_size 为 1。每个结构会生成独立批次文件，规划磁盘时需计入。样例仅验证生成和复验流程，不作机制判断。

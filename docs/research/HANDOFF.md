@@ -1,8 +1,13 @@
 # WEX-SP 自由格子与批量研究开发交接
 
-## 队列进度更新
+## 当前进度和优先级
 
-跨批次队列已在 3874a0f 通过 Linux CI。当前另有 [参数组合、导出和统计](queue.md)，下方最初的待办用于追溯设计。用户要求优先完善个人电脑离线工具，只跑小规模合成回归。机制研究和大批量运行留给用户安排。现已加入 graph-compare 和 research-select，见队列指南的数值筛选与逐轮比对。跨目录按序号比对及候选逐轮复验使用 research-compare 和 research-replay，见同一指南。已增加按清单恢复的全量和筛选复验、前缀完整性核对及四项离线自检。运行 bash docs/research/check-offline.sh，详见队列指南。已增加 research-space、按批检查磁盘余量、流式复验校验及 Linux 本地打包。新增 research-local 和 research-local-step 专用离线前台运行，不产生服务通知。research-window 可按序号核对单批。前台 --batches 可限定批数，复验 --checkpoint-every 可按 1 至 64 项分组保存，默认逐项。两者均支持 --progress。下一步关注重复核对历史的读取成本、实际电脑的小样本资源预算。
+用户要求优先完善个人电脑离线工具，只跑小规模合成回归。大批量计算和机制探索留给用户安排。[队列指南](queue.md)包含构建、运行、恢复和样例。下方最初的待办用于追溯设计。
+
+1. 先守住执行顺序和数据完整性。research-queue-create、research-queue-status、research-queue-run 支持多个已有计划共用总预算，按序串行执行，失败或中断时停止后续提交。research-local 和 research-local-step 仍支持单计划，research-window 定位单批。
+2. 结构生成已支持固定节点下的候选连线子集，见 edges.json。保留 random-v1 和 grid-v1。下一步优先用小样本测量结构单项成批的磁盘和时间成本，增加队列运行前的资源估算，研究减少重复读取历史结果。
+3. research-select、graph-compare、research-compare、research-replay 支持筛选与比对。research-verify 和 research-verify-selected 支持断点、前缀完整性核对、--checkpoint-every 和 --progress。research-space 统计磁盘。Linux 自检使用 bash docs/research/check-offline.sh。
+4. 之后再扩展节点数量和受限布局枚举。根据实机资源和吞吐确定多核方案，再接本地管理界面。Windows 原生支持与万级性能仍未验证。
 
 ## 原始队列设计与验收基线
 

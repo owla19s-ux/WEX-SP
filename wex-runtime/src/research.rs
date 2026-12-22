@@ -30,11 +30,19 @@ fn bad() -> io::Error {
 }
 
 impl Plan {
+    fn edge_masks(&self) -> io::Result<u64> {
+        let edges = self.base["edges"].as_array().ok_or_else(bad)?;
+        if !(1..=63).contains(&edges.len()) { return Err(bad()); }
+        Ok(1u64 << edges.len())
+    }
+
     fn count(&self) -> io::Result<u64> {
         let width = match (self.generator.as_str(), self.order.as_str(),
                            self.seed, self.seeds, &self.parameter_sets) {
             ("random-v1", "seed-fastest", Some(seed), Some(n), None)
                 if n > 0 && n - 1 <= u64::from(u32::MAX - seed) => n,
+            ("edges-v1", "mask-fastest", None, None, None) if self.batch_size == 1 =>
+                self.edge_masks()?,
             ("grid-v1", "amount-fastest", None, None, Some(sets)) => sets.len() as u64,
             _ => return Err(bad()),
         };
@@ -48,6 +56,20 @@ impl Plan {
     }
 
     fn body(&self, start: u64, len: u64) -> io::Result<String> {
+        if self.generator == "edges-v1" {
+            if len != 1 { return Err(bad()); }
+            let masks = self.edge_masks()?;
+            let mask = start % masks;
+            let mut base = self.base.clone();
+            let mut bit = 0;
+            base["edges"].as_array_mut().ok_or_else(bad)?.retain(|_| {
+                let include = mask & (1u64 << bit) != 0;
+                bit += 1;
+                include
+            });
+            let amount = self.amounts[(start / masks) as usize];
+            return Ok(serde_json::to_string(&json!({"base":base,"cases":[{"amount":amount}]}))?);
+        }
         let mut cases = Vec::new();
         for i in start..start + len {
             let case = if let Some(sets) = &self.parameter_sets {
@@ -67,6 +89,11 @@ impl Plan {
     // Validate each distinct parameter group through the engine, without
     // constructing the Cartesian product or running any rounds.
     fn check_domains(&self) -> io::Result<()> {
+        // The first mask has no edges. Validate the complete candidate set too.
+        if self.generator == "edges-v1" {
+            graph::batch_snapshots(&self.body(self.edge_masks()? - 1, 1)?)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        }
         if let Some(sets) = &self.parameter_sets {
             for k in 0..sets.len() {
                 graph::batch_snapshots(&self.body(k as u64 * self.amounts.len() as u64, 1)?)
@@ -194,6 +221,31 @@ impl<'a> Options<'a> {
 pub(crate) fn command(dir: &str, op: &str, id: &str, args: &[String]) -> io::Result<()> {
     check_id(id)?;
     let options = Options::parse(op, args)?;
+    let tasks = GraphTasks::open(Path::new(dir))?;
+    let plan = open_plan(&tasks, id, op == "research-create")?;
+    let local = if matches!(op, "research-local" | "research-local-step") {
+        Some(engine::LocalEngine::open(&tasks)?)
+    } else { None };
+    let (summary, _) = process(&tasks, op, id, &plan, &options, local.as_ref())?;
+    if !matches!(op, "research-select" | "research-export") {
+        writeln!(io::stdout().lock(), "{}", json!(summary))?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Summary {
+    id: String,
+    total: u64,
+    submitted: u64,
+    completed: u64,
+    failed: u64,
+    interrupted: u64,
+    finished: bool,
+}
+
+fn process(tasks: &GraphTasks, op: &str, id: &str, plan: &Plan, options: &Options<'_>,
+           local: Option<&engine::LocalEngine<'_>>) -> io::Result<(Summary, u64)> {
     let (filter, floor) = match op {
         "research-export" => (options.positional, None),
         _ => (None, options.positional.map(space::parse_mib).transpose()?),
@@ -202,14 +254,9 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, args: &[String]) -> io::Res
     if !matches!(filter, None | Some("completed" | "failed" | "interrupted")) {
         return Err(io::Error::other("expected completed, failed or interrupted"));
     }
-    let tasks = GraphTasks::open(Path::new(dir))?;
-    let plan = open_plan(&tasks, id, op == "research-create")?;
     let total = plan.count()?;
     let selection = if op == "research-select" {
         Some(Selection::read(&plan.base)?)
-    } else { None };
-    let local = if matches!(op, "research-local" | "research-local-step") {
-        Some(engine::LocalEngine::open(&tasks)?)
     } else { None };
     let run = op == "research-run";
     let max_batches = if op == "research-local-step" { 1 } else {
@@ -238,7 +285,7 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, args: &[String]) -> io::Res
         }
         if status.is_null() { break; }
         let mut drained = false;
-        if let Some(engine) = &local {
+        if let Some(engine) = local {
             if status["finished"] != true {
                 engine.drain(&batch_id)?;
                 status = batch::reconcile(&tasks, &batch_id, Some(&body), false)?;
@@ -289,12 +336,10 @@ pub(crate) fn command(dir: &str, op: &str, id: &str, args: &[String]) -> io::Res
             }
             if drained_now == max_batches { break; }
         }
+        if op == "research-queue-run" && (failed > 0 || interrupted > 0) { break; }
     }
-    if export { return Ok(()); }
-    println!("{}", json!({"id": id, "total": total, "submitted": submitted,
-        "completed": completed, "failed": failed, "interrupted": interrupted,
-        "finished": start == total}));
-    Ok(())
+    Ok((Summary { id: id.into(), total, submitted, completed, failed, interrupted,
+                  finished: start == total }, drained_now))
 }
 
 fn export_case(tasks: &GraphTasks, index: u64, case: &Value) -> io::Result<Value> {
@@ -622,3 +667,7 @@ pub(crate) mod verify;
 
 #[path = "space.rs"]
 pub(crate) mod space;
+
+
+#[path = "queue.rs"]
+pub(crate) mod queue;

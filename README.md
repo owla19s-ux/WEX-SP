@@ -1,6 +1,6 @@
 # WEX-SP 独立实验平台
 
-[四项离线自检与断点复验](docs/research/queue.md#一条命令做离线自检) · [Linux 离线打包](docs/research/queue.md#个人电脑离线包) · [个人电脑前台运行](docs/research/queue.md#个人电脑前台运行)
+[四项离线自检与断点复验](docs/research/queue.md#一条命令做离线自检) · [Linux 离线打包](docs/research/queue.md#个人电脑离线包) · [个人电脑前台运行](docs/research/queue.md#个人电脑前台运行) · [多清单队列](docs/research/queue.md#多清单队列)
 
 仓库包含 Rust 计算引擎、管理服务、共享数据类型和公开合成网页。
 正式站点、私人方案和真实实验数据不进入此仓库。

@@ -505,6 +505,91 @@ with tempfile.TemporaryDirectory(prefix="offline check ") as tmp:
     subprocess.run(package,check=True,timeout=10,env=env)
     assert subprocess.run(package,capture_output=True,timeout=10,env=env).returncode != 0
     moved = bundle.rename(Path(tmp) / "copied bundle")
+    for sample in ["edges.json", "queue.json"]:
+        assert (moved/"docs/research"/sample).read_bytes() == script.with_name(sample).read_bytes()
     env.pop("WEX_RUNTIME")
     subprocess.run(["bash",moved/"check.sh"],check=True,timeout=40,env=env)
     print("PASS relocated offline bundle and overwrite protection")
+
+examples = Path(__file__).resolve().parents[2] / "docs/research"
+edges = json.loads((examples/"edges.json").read_bytes())
+queue = json.loads((examples/"queue.json").read_bytes())
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    call("research-create","grid",body=grid)
+    create = ("research-queue-create","demo")
+    run = ("research-queue-run","demo")
+    status_cmd = ("research-queue-status","demo")
+    call(*create,body=queue,fail=True)
+    for change in [dict(budget=3),dict(batch_size=2),dict(order="seed-fastest"),
+                   dict(base=dict(edges["base"], edges=[edges["base"]["edges"][0]]*2)),
+                   dict(base=dict(edges["base"], edges=edges["base"]["edges"]*32))]:
+        call("research-create","edges",body=dict(edges,**change),fail=True)
+    call("research-create","edges",body=edges)
+    for change in [dict(plans=[]),dict(plans=["grid","grid"]),dict(plans=["../grid"]),
+                   dict(budget=7),dict(extra=True)]:
+        call(*create,body=dict(queue,**change),fail=True)
+    empty = call(*create,body=queue)
+    assert empty == call(*create,body=queue) == call(*status_cmd)
+    assert empty["total"] == 8 and empty["completed"] == 0
+    call(*create,body=dict(queue,plans=["edges","grid"]),fail=True)
+    call(*run,"1099511627776",fail=True)
+    assert not (root/".graph-batch.json").exists()
+    # Validate later plans before admitting the first one.
+    later = root/"research-edges.json"
+    original = later.read_bytes()
+    later.write_bytes(original[:-1])
+    call(*run,fail=True)
+    later.unlink()
+    call("research-create","edges",body=dict(edges,amounts=[2]))
+    call(*run,fail=True)
+    later.write_bytes(original)
+    assert call("research-status","grid")["submitted"] == 0
+    partial,events = with_progress(*run,"1","--batches","3")
+    assert [v["batch_id"] for v in events] == ["grid-0","grid-3","edges-0"]
+    assert partial["completed"] == 5 and not partial["finished"]
+    assert partial == call(*status_cmd)
+    assert call("research-window","edges","1")["batch"] is None
+    done,events = with_progress(*run)
+    assert [v["batch_id"] for v in events] == ["edges-1","edges-2","edges-3"]
+    assert done["finished"] and done["completed"] == 8 and not done["blocked"]
+    assert with_progress(*run) == (done,[])
+    assert call("research-verify","edges","check")["verified"] == 4
+    for i in range(4):
+        record = json.loads((root/f"graph-v1-edges-{i}-01.json").read_bytes())
+        assert json.loads(record["snapshot"])["edges"] == [
+            edge for n,edge in enumerate(edges["base"]["edges"]) if i & (1<<n)]
+    path = root/".research-queue-demo.json"
+    path.write_bytes(path.read_bytes().replace(b'"budget":8',b'"budget":9'))
+    call(*run,fail=True)
+    print("PASS multi-plan budget, order, stop across plans, restart, queue corruption and edge masks")
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    call("research-create","grid",body=grid)
+    call("research-create","edges",body=edges)
+    call(*create,body=queue)
+    call("research-local-step","grid")
+    path = root/"graph-v1-grid-0-01.json"
+    record = json.loads(path.read_bytes())
+    record["state"] = {"Failed":"graph_interrupted"}
+    path.write_text(json.dumps(record))
+    call(*run,fail=True)
+    assert call(*status_cmd)["blocked"]
+    assert call("research-status","grid")["submitted"] == 3
+    assert call("research-status","edges")["submitted"] == 0
+    print("PASS interrupted history stops later batches and independent plans")
+
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    nodes = [f"x{n}" for n in range(64)]
+    domain = dict(edges["base"],nodes=nodes,source=nodes[0],observers=[nodes[-1]],
+                  edges=[{"from":a,"to":b,"weight":1} for a,b in zip(nodes,nodes[1:])])
+    huge = dict(edges,base=domain,budget=2**64-1)
+    call("research-create","bad",body=dict(huge,amounts=[1,2]),fail=True)
+    for name in ["big1","big2"]:
+        call("research-create",name,body=huge)
+    call(*create,body=dict(plans=["big1","big2"],budget=2**64-1),fail=True)
+    assert not (root/".graph-batch.json").exists()
+    print("PASS edge domain and aggregate count overflow rejected before execution")

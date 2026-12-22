@@ -1,0 +1,17 @@
+{
+  "generator": "edges-v1",
+  "order": "mask-fastest",
+  "base": {
+    "format": "fixed-pulse-v1",
+    "nodes": ["a", "b", "c"],
+    "edges": [
+      {"from":"a", "to":"b", "weight":1},
+      {"from":"b", "to":"c", "weight":1}
+    ],
+    "observers": ["c"], "source": "a", "route": "copy",
+    "rounds": 3, "amount": 1
+  },
+  "amounts": [1],
+  "budget": 4,
+  "batch_size": 1
+}
